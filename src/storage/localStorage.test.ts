@@ -1,0 +1,316 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import {
+  CURRENT_SCHEMA_VERSION,
+  DEFAULT_TIMED_MODE_SECONDS,
+  type PersistedAppState,
+} from '../types/index.ts';
+import {
+  APP_STORAGE_KEY,
+  createDefaultAppState,
+  loadAppState,
+  sanitizeAppState,
+  saveAppState,
+  type StorageLike,
+} from './index.ts';
+
+class MemoryStorage implements StorageLike {
+  private readonly store = new Map<string, string>();
+
+  getItem(key: string): string | null {
+    return this.store.get(key) ?? null;
+  }
+
+  setItem(key: string, value: string): void {
+    this.store.set(key, value);
+  }
+
+  removeItem(key: string): void {
+    this.store.delete(key);
+  }
+}
+
+const NOW = 1_700_000_000_000;
+
+function makeValidState(): PersistedAppState {
+  return {
+    schemaVersion: CURRENT_SCHEMA_VERSION,
+    decks: [
+      {
+        id: 'deck-1',
+        name: 'لغات انگلیسی',
+        createdAt: NOW - 10_000,
+        updatedAt: NOW - 5_000,
+      },
+    ],
+    flashcards: [
+      {
+        kind: 'basic',
+        id: 'card-1',
+        deckId: 'deck-1',
+        question: 'Resilient',
+        answer: 'تاب‌آور',
+        box: 2,
+        nextReviewAt: NOW + 1_000,
+        createdAt: NOW - 9_000,
+        updatedAt: NOW - 4_000,
+      },
+      {
+        kind: 'cloze',
+        id: 'card-2',
+        deckId: 'deck-1',
+        question: 'React uses a [...] DOM.',
+        answer: 'virtual',
+        box: 3,
+        nextReviewAt: NOW + 2_000,
+        createdAt: NOW - 8_000,
+        updatedAt: NOW - 3_000,
+        clozeGroupId: 'cloze-grp-1',
+        clozeSourceText: 'React uses a [[virtual]] DOM.',
+        clozeIndex: 0,
+        clozeText: 'virtual',
+      },
+    ],
+    activeSession: {
+      id: 'session-1',
+      deckId: 'deck-1',
+      mode: 'timed',
+      cardIds: ['card-1', 'card-2'],
+      currentIndex: 1,
+      phase: 'question',
+      status: 'in-progress',
+      startedAt: NOW - 1_000,
+      finishedAt: null,
+      stats: {
+        totalCards: 2,
+        answeredCount: 1,
+        correctCount: 1,
+        wrongCount: 0,
+        boxChangedCount: 1,
+        timedOutCount: 0,
+      },
+    },
+    settings: {
+      intervalUnit: 'minutes',
+      timedModeSeconds: 15,
+    },
+  };
+}
+
+describe('localStorage persistence & corruption recovery', () => {
+  it('returns default state cleanly when key is missing or empty', () => {
+    const storage = new MemoryStorage();
+
+    const missing = loadAppState(storage);
+    assert.deepEqual(missing.state, createDefaultAppState());
+    assert.equal(missing.recoveredFromCorruption, false);
+    assert.equal(missing.warnings.length, 0);
+    assert.equal(missing.storageError, null);
+
+    storage.setItem(APP_STORAGE_KEY, '   ');
+    const empty = loadAppState(storage);
+    assert.deepEqual(empty.state, createDefaultAppState());
+    assert.equal(empty.recoveredFromCorruption, false);
+  });
+
+  it('recovers safely from malformed JSON without throwing', () => {
+    const storage = new MemoryStorage();
+    storage.setItem(APP_STORAGE_KEY, '{"decks": [');
+
+    const result = loadAppState(storage);
+    assert.deepEqual(result.state, createDefaultAppState());
+    assert.equal(result.recoveredFromCorruption, true);
+    assert.ok(result.warnings.length > 0);
+    assert.equal(result.storageError, null);
+  });
+
+  it('recovers safely from invalid root structures (null, array, primitive)', () => {
+    for (const raw of [null, [], 'hello', 42]) {
+      const sanitized = sanitizeAppState(raw);
+      assert.deepEqual(sanitized.state, createDefaultAppState());
+      assert.equal(sanitized.recoveredFromCorruption, true);
+    }
+  });
+
+  it('drops cards missing box or having out-of-range box while keeping valid cards', () => {
+    const storage = new MemoryStorage();
+    storage.setItem(
+      APP_STORAGE_KEY,
+      JSON.stringify({
+        schemaVersion: 1,
+        decks: [
+          { id: 'd1', name: 'Deck 1', createdAt: NOW, updatedAt: NOW },
+        ],
+        flashcards: [
+          {
+            kind: 'basic',
+            id: 'valid-card',
+            deckId: 'd1',
+            question: 'Q1',
+            answer: 'A1',
+            box: 1,
+            nextReviewAt: NOW,
+            createdAt: NOW,
+            updatedAt: NOW,
+          },
+          {
+            kind: 'basic',
+            id: 'missing-box',
+            deckId: 'd1',
+            question: 'Q2',
+            answer: 'A2',
+            nextReviewAt: NOW,
+            createdAt: NOW,
+            updatedAt: NOW,
+          },
+          {
+            kind: 'basic',
+            id: 'invalid-box-99',
+            deckId: 'd1',
+            question: 'Q3',
+            answer: 'A3',
+            box: 99,
+            nextReviewAt: NOW,
+            createdAt: NOW,
+            updatedAt: NOW,
+          },
+        ],
+        activeSession: null,
+        settings: { intervalUnit: 'days', timedModeSeconds: 15 },
+      }),
+    );
+
+    const result = loadAppState(storage);
+    assert.equal(result.recoveredFromCorruption, true);
+    assert.equal(result.state.flashcards.length, 1);
+    assert.equal(result.state.flashcards[0]?.id, 'valid-card');
+  });
+
+  it('drops orphan cards referencing non-existent deckId and duplicate IDs', () => {
+    const sanitized = sanitizeAppState({
+      schemaVersion: 1,
+      decks: [
+        { id: 'd1', name: 'Deck 1', createdAt: NOW, updatedAt: NOW },
+        { id: 'd1', name: 'Duplicate Deck', createdAt: NOW, updatedAt: NOW },
+      ],
+      flashcards: [
+        {
+          kind: 'basic',
+          id: 'c1',
+          deckId: 'd1',
+          question: 'Q1',
+          answer: 'A1',
+          box: 2,
+          nextReviewAt: NOW,
+          createdAt: NOW,
+          updatedAt: NOW,
+        },
+        {
+          kind: 'basic',
+          id: 'c1',
+          deckId: 'd1',
+          question: 'Duplicate Card',
+          answer: 'A1',
+          box: 2,
+          nextReviewAt: NOW,
+          createdAt: NOW,
+          updatedAt: NOW,
+        },
+        {
+          kind: 'basic',
+          id: 'orphan-card',
+          deckId: 'missing-deck',
+          question: 'Orphan',
+          answer: 'A',
+          box: 1,
+          nextReviewAt: NOW,
+          createdAt: NOW,
+          updatedAt: NOW,
+        },
+      ],
+      activeSession: null,
+      settings: { intervalUnit: 'days', timedModeSeconds: 15 },
+    });
+
+    assert.equal(sanitized.recoveredFromCorruption, true);
+    assert.equal(sanitized.state.decks.length, 1);
+    assert.equal(sanitized.state.flashcards.length, 1);
+    assert.equal(sanitized.state.flashcards[0]?.id, 'c1');
+  });
+
+  it('resets corrupted activeSession to null without losing valid decks/cards', () => {
+    const valid = makeValidState();
+    const corruptedSession = {
+      ...valid,
+      activeSession: {
+        ...valid.activeSession,
+        currentIndex: 99, // out of bounds
+      },
+    };
+
+    const sanitized = sanitizeAppState(corruptedSession);
+    assert.equal(sanitized.recoveredFromCorruption, true);
+    assert.equal(sanitized.state.activeSession, null);
+    assert.equal(sanitized.state.decks.length, 1);
+    assert.equal(sanitized.state.flashcards.length, 2);
+  });
+
+  it('falls back to default settings when settings are corrupted', () => {
+    const sanitized = sanitizeAppState({
+      schemaVersion: 1,
+      decks: [],
+      flashcards: [],
+      activeSession: null,
+      settings: {
+        intervalUnit: 'weeks',
+        timedModeSeconds: -5,
+      },
+    });
+
+    assert.equal(sanitized.recoveredFromCorruption, true);
+    assert.deepEqual(sanitized.state.settings, {
+      intervalUnit: 'days',
+      timedModeSeconds: DEFAULT_TIMED_MODE_SECONDS,
+    });
+  });
+
+  it('round-trips a full valid state cleanly (basic + cloze + activeSession + settings)', () => {
+    const storage = new MemoryStorage();
+    const original = makeValidState();
+
+    const saveResult = saveAppState(original, storage);
+    assert.deepEqual(saveResult, { ok: true });
+
+    const loadResult = loadAppState(storage);
+    assert.equal(loadResult.recoveredFromCorruption, false);
+    assert.equal(loadResult.warnings.length, 0);
+    assert.equal(loadResult.storageError, null);
+    assert.deepEqual(loadResult.state, original);
+  });
+
+  it('handles storage access errors and QuotaExceededError gracefully', () => {
+    const throwingStorage: StorageLike = {
+      getItem() {
+        throw new Error('SecurityError');
+      },
+      setItem() {
+        const quotaError = new Error('Storage full');
+        quotaError.name = 'QuotaExceededError';
+        throw quotaError;
+      },
+      removeItem() {
+        throw new Error('SecurityError');
+      },
+    };
+
+    const loadResult = loadAppState(throwingStorage);
+    assert.deepEqual(loadResult.state, createDefaultAppState());
+    assert.ok(loadResult.storageError !== null);
+
+    const saveResult = saveAppState(createDefaultAppState(), throwingStorage);
+    assert.equal(saveResult.ok, false);
+    if (!saveResult.ok) {
+      assert.ok(saveResult.error.length > 0);
+    }
+  });
+});
