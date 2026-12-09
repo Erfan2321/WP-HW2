@@ -1,4 +1,4 @@
-import type { LeitnerBox, ReviewRating } from './flashcard';
+import type { LeitnerBox, ReviewRating } from './flashcard.ts';
 
 export type StudyMode = 'normal' | 'timed';
 

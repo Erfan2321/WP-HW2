@@ -1,7 +1,7 @@
-import type { Deck } from './deck';
-import type { Flashcard } from './flashcard';
-import type { StudySession } from './session';
-import type { AppSettings } from './settings';
+import type { Deck } from './deck.ts';
+import type { Flashcard } from './flashcard.ts';
+import type { StudySession } from './session.ts';
+import type { AppSettings } from './settings.ts';
 
 export const CURRENT_SCHEMA_VERSION = 1 as const;
 

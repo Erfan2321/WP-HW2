@@ -1,6 +1,6 @@
-export type { Deck, DeckStats } from './deck';
+export type { Deck, DeckStats } from './deck.ts';
 
-export { LEITNER_BOXES } from './flashcard';
+export { LEITNER_BOXES } from './flashcard.ts';
 export type {
   BasicFlashcard,
   CardSearchFilter,
@@ -10,7 +10,7 @@ export type {
   LeitnerBox,
   ReviewFilterStatus,
   ReviewRating,
-} from './flashcard';
+} from './flashcard.ts';
 
 export type {
   StudyCardPhase,
@@ -21,16 +21,16 @@ export type {
   StudySessionStatus,
   StudySessionSummary,
   StudyUndoSnapshot,
-} from './session';
+} from './session.ts';
 
-export { DEFAULT_TIMED_MODE_SECONDS } from './settings';
-export type { AppSettings, ReviewIntervalUnit } from './settings';
+export { DEFAULT_TIMED_MODE_SECONDS } from './settings.ts';
+export type { AppSettings, ReviewIntervalUnit } from './settings.ts';
 
-export { CURRENT_SCHEMA_VERSION } from './storage';
+export { CURRENT_SCHEMA_VERSION } from './storage.ts';
 export type {
   ExportPayload,
   ImportValidationResult,
   PersistedAppState,
-} from './storage';
+} from './storage.ts';
 
-export type { WrittenQuizMistake, WrittenQuizResult } from './quiz';
+export type { WrittenQuizMistake, WrittenQuizResult } from './quiz.ts';
