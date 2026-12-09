@@ -1,0 +1,22 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+
+# Logs
+*.log
+npm-debug.log*
+pnpm-debug.log*
+
+# Local environment
+.env.local
+.env.*.local
+
+# OS & Editor
+.DS_Store
+.vscode/
+
+# Graphify local output & cache
+graphify-out/
+.graphify/
