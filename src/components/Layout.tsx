@@ -1,4 +1,5 @@
 import { NavLink, Outlet } from 'react-router-dom';
+import { useAppState } from '../context/AppStateContext';
 
 const NAV_ITEMS = [
   { to: '/', label: 'مجموعه‌ها', end: true },
@@ -8,6 +9,8 @@ const NAV_ITEMS = [
 ] as const;
 
 export function Layout() {
+  const { notice, dismissNotice } = useAppState();
+
   return (
     <div className="app-shell">
       <header className="app-header">
@@ -32,6 +35,26 @@ export function Layout() {
         </div>
       </header>
       <main className="app-main">
+        {notice && (
+          <div
+            className={
+              notice.type === 'error'
+                ? 'notice-banner notice-error'
+                : 'notice-banner notice-warning'
+            }
+            role="alert"
+          >
+            <span className="notice-text">{notice.message}</span>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={dismissNotice}
+              aria-label="بستن اعلان"
+            >
+              بستن
+            </button>
+          </div>
+        )}
         <Outlet />
       </main>
     </div>
