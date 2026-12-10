@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ConfirmDialog } from './ConfirmDialog';
-import { useAppState } from '../context/AppStateContext';
+import { useAppState } from '../context/useAppState';
 import type { StudyAnswerOutcome } from '../core/studySession';
 import {
   getCardCycleKey,
@@ -57,6 +57,7 @@ export function StudySessionActive({
     getOrCreateCardDeadline,
     getCardDeadline,
     pruneCardDeadlines,
+    continueHiddenCardTimer,
   } = useAppState();
 
   const isTimed = session.mode === 'timed';
@@ -194,13 +195,17 @@ export function StudySessionActive({
       }
       document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
       window.removeEventListener('focus', handleVisibilityOrFocus);
+      continueHiddenCardTimer(session.id, card.id, cycleKey);
     };
   }, [
+    card.id,
+    continueHiddenCardTimer,
     cycleKey,
     executeTimeout,
     getOrCreateCardDeadline,
     isTimed,
     pruneCardDeadlines,
+    session.id,
   ]);
 
   const handleReveal = () => {

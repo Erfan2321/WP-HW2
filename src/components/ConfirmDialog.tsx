@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef } from 'react';
+import { useEffect, useEffectEvent, useId, useRef } from 'react';
 
 export interface ConfirmDialogProps {
   open: boolean;
@@ -25,6 +25,7 @@ export function ConfirmDialog({
   const descId = useId();
   const cancelBtnRef = useRef<HTMLButtonElement | null>(null);
   const confirmBtnRef = useRef<HTMLButtonElement | null>(null);
+  const cancelFromKeyboard = useEffectEvent(onCancel);
 
   useEffect(() => {
     if (!open) {
@@ -41,7 +42,7 @@ export function ConfirmDialog({
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.preventDefault();
-        onCancel();
+        cancelFromKeyboard();
         return;
       }
 
@@ -71,7 +72,7 @@ export function ConfirmDialog({
         previouslyFocused.focus();
       }
     };
-  }, [open, onCancel]);
+  }, [open]);
 
   if (!open) {
     return null;

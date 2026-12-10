@@ -1,7 +1,5 @@
 import {
-  createContext,
   useCallback,
-  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -35,7 +33,14 @@ import {
   CardDeadlineStore,
   getCardCycleKey,
 } from '../core/studyTimer.ts';
-import { loadAppState, saveAppState } from '../storage/index.ts';
+import { APP_STORAGE_KEY, loadAppState, saveAppState } from '../storage/index.ts';
+import {
+  AppStateContext,
+  type ActionResult,
+  type AppNotice,
+  type AppStateContextValue,
+  type StudyAnswerCommitValue,
+} from './useAppState.ts';
 import type {
   AppSettings,
   BasicFlashcard,
@@ -49,87 +54,6 @@ import type {
   StudyUndoSnapshot,
 } from '../types/index.ts';
 
-export interface StudyAnswerCommitValue {
-  session: StudySession;
-  card: Flashcard;
-  boxChanged: boolean;
-  timedOut: boolean;
-  undoSnapshot: StudyUndoSnapshot;
-}
-
-export interface AppNotice {
-  type: 'warning' | 'error';
-  message: string;
-}
-
-export type ActionResult<T> =
-  | { ok: true; value: T }
-  | { ok: false; error: string };
-
-interface AppStateContextValue {
-  state: PersistedAppState;
-  decks: Deck[];
-  flashcards: Flashcard[];
-  activeSession: StudySession | null;
-  settings: AppSettings;
-  notice: AppNotice | null;
-  dismissNotice: () => void;
-  createDeck: (name: string) => ActionResult<Deck>;
-  updateDeck: (deckId: string, name: string) => ActionResult<Deck>;
-  deleteDeck: (deckId: string) => void;
-  createBasicCard: (
-    deckId: string,
-    question: string,
-    answer: string,
-  ) => ActionResult<BasicFlashcard>;
-  updateFlashcard: (
-    cardId: string,
-    question: string,
-    answer: string,
-  ) => ActionResult<Flashcard>;
-  deleteFlashcard: (cardId: string) => void;
-  createClozeCards: (
-    deckId: string,
-    sourceText: string,
-  ) => ActionResult<ClozeFlashcard[]>;
-  updateClozeGroup: (
-    clozeGroupId: string,
-    sourceText: string,
-  ) => ActionResult<ClozeFlashcard[]>;
-  deleteClozeGroup: (clozeGroupId: string) => void;
-  startStudySession: (
-    deckId: string,
-    mode: StudyMode,
-  ) => ActionResult<StudySession>;
-  revealStudyAnswer: (
-    sessionId: string,
-    cardId: string,
-  ) => ActionResult<StudySession>;
-  submitStudyAnswer: (
-    input: Omit<SubmitStudyAnswerInput, 'now'> & { now?: number },
-  ) => ActionResult<StudyAnswerCommitValue>;
-  endStudySessionEarly: (sessionId: string) => ActionResult<StudySession>;
-  clearTerminalStudySession: () => void;
-  canUndoStudy: boolean;
-  canRedoStudy: boolean;
-  undoStudyAnswer: (sessionId: string) => ActionResult<StudySession>;
-  redoStudyAnswer: (sessionId: string) => ActionResult<StudySession>;
-  getOrCreateCardDeadline: (
-    cycleKey: string,
-    durationSeconds?: number,
-  ) => number;
-  getCardDeadline: (cycleKey: string) => number | undefined;
-  pruneCardDeadlines: (activeCycleKey: string | null) => void;
-  updateSettings: (patch: Partial<AppSettings>) => void;
-  importBackupDataset: (
-    payload: ExportPayload,
-  ) => ActionResult<PersistedAppState>;
-  replaceState: (
-    updater: (prev: PersistedAppState) => PersistedAppState,
-  ) => void;
-}
-
-const AppStateContext = createContext<AppStateContextValue | null>(null);
 
 function generateId(prefix: string): string {
   if (
@@ -146,6 +70,7 @@ interface InitialLoad {
   notice: AppNotice | null;
   recovered: boolean;
   persistenceBlocked: boolean;
+  storedValue: string | null;
 }
 
 interface StudyHistoryState {
@@ -178,81 +103,28 @@ function getInitialLoad(): InitialLoad {
     notice,
     recovered: loaded.recoveredFromCorruption,
     persistenceBlocked: loaded.persistenceBlocked,
+    storedValue: loaded.storedValue,
   };
 }
 
 export function AppStateProvider({ children }: { children: ReactNode }) {
-  const initialRef = useRef<InitialLoad | null>(null);
-  if (initialRef.current === null) {
-    initialRef.current = getInitialLoad();
-  }
-
-  const [state, setState] = useState<PersistedAppState>(
-    () => initialRef.current!.state,
-  );
-  const [notice, setNotice] = useState<AppNotice | null>(
-    () => initialRef.current!.notice,
-  );
+  const [initial] = useState(getInitialLoad);
+  const [state, setState] = useState(initial.state);
+  const [notice, setNotice] = useState(initial.notice);
   // Ephemeral runtime-only Undo/Redo history for normal study sessions (never persisted).
   const [studyHistory, setStudyHistory] =
     useState<StudyHistoryState>(EMPTY_STUDY_HISTORY);
 
-  const stateRef = useRef<PersistedAppState>(state);
-  stateRef.current = state;
-  const studyHistoryRef = useRef<StudyHistoryState>(studyHistory);
-  studyHistoryRef.current = studyHistory;
-  const persistenceBlockedRef = useRef(initialRef.current.persistenceBlocked);
+  const stateRef = useRef(initial.state);
+  const studyHistoryRef = useRef(EMPTY_STUDY_HISTORY);
+  const persistenceBlockedRef = useRef(initial.persistenceBlocked);
+  const storedValueRef = useRef(initial.storedValue);
+  const writerRef = useRef(false);
   const deadlineStoreRef = useRef<CardDeadlineStore | null>(null);
+  const hiddenTimerRef = useRef<number | undefined>(undefined);
   if (deadlineStoreRef.current === null) {
     deadlineStoreRef.current = new CardDeadlineStore();
   }
-
-  useEffect(() => {
-    if (initialRef.current?.recovered && !persistenceBlockedRef.current) {
-      const saveResult = saveAppState(stateRef.current);
-      if (!saveResult.ok) {
-        setNotice({ type: 'error', message: saveResult.error });
-      }
-    }
-  }, []);
-
-  const commitState = useCallback((nextState: PersistedAppState) => {
-    stateRef.current = nextState;
-    setState(nextState);
-    if (persistenceBlockedRef.current) {
-      // Stored data could not be read safely; keep changes in memory only.
-      return;
-    }
-    const saveResult = saveAppState(nextState);
-    if (!saveResult.ok) {
-      setNotice({ type: 'error', message: saveResult.error });
-    }
-  }, []);
-
-  /**
-   * Transactional commit for study transitions: persists to LocalStorage BEFORE
-   * advancing stateRef / React state so a save failure never shows new stats or
-   * advances to the next card with stale stored data.
-   */
-  const commitTransactional = useCallback(
-    (nextState: PersistedAppState): { ok: true } | { ok: false; error: string } => {
-      if (persistenceBlockedRef.current) {
-        const message =
-          'ذخیره‌سازی در حافظه محلی غیرفعال است؛ امکان ثبت و ادامهٔ جلسه مطالعه وجود ندارد.';
-        setNotice({ type: 'error', message });
-        return { ok: false, error: message };
-      }
-      const saveResult = saveAppState(nextState);
-      if (!saveResult.ok) {
-        setNotice({ type: 'error', message: saveResult.error });
-        return saveResult;
-      }
-      stateRef.current = nextState;
-      setState(nextState);
-      return { ok: true };
-    },
-    [],
-  );
 
   const dismissNotice = useCallback(() => {
     setNotice(null);
@@ -267,6 +139,90 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
     updateStudyHistory(EMPTY_STUDY_HISTORY);
   }, [updateStudyHistory]);
 
+  const syncFromStorage = useCallback(() => {
+    const latest = getInitialLoad();
+    if (
+      latest.storedValue !== storedValueRef.current ||
+      latest.persistenceBlocked !== persistenceBlockedRef.current
+    ) {
+      stateRef.current = latest.state;
+      setState(latest.state);
+      storedValueRef.current = latest.storedValue;
+      persistenceBlockedRef.current = latest.persistenceBlocked;
+      deadlineStoreRef.current?.clearAll();
+      clearStudyHistory();
+      setNotice(latest.notice);
+    }
+    return latest;
+  }, [clearStudyHistory]);
+
+  const commitTransactional = useCallback(
+    (nextState: PersistedAppState): { ok: true } | { ok: false; error: string } => {
+      const reject = (message: string) => {
+        setNotice({ type: 'error', message });
+        return { ok: false, error: message } as const;
+      };
+      if (!writerRef.current) {
+        return reject('برای ثبت تغییرات از تب اصلی برنامه استفاده کنید یا آن را ببندید تا این تب فعال شود.');
+      }
+      if (persistenceBlockedRef.current) {
+        return reject('دادهٔ ذخیره‌شده قابل خواندن نیست و ثبت تغییرات امکان‌پذیر نیست.');
+      }
+      const saved = saveAppState(nextState, undefined, storedValueRef.current);
+      if (!saved.ok) {
+        if (saved.conflict) syncFromStorage();
+        return reject(saved.error);
+      }
+      storedValueRef.current = saved.storedValue;
+      stateRef.current = nextState;
+      setState(nextState);
+      setNotice((current) => current?.type === 'error' ? null : current);
+      return { ok: true };
+    },
+    [syncFromStorage],
+  );
+
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === APP_STORAGE_KEY || event.key === null) syncFromStorage();
+    };
+    window.addEventListener('storage', onStorage);
+    const pending = new AbortController();
+    let release: (() => void) | undefined;
+
+    const enableWrites = () => {
+      writerRef.current = true;
+      const latest = syncFromStorage();
+      if (latest.recovered && !latest.persistenceBlocked) {
+        commitTransactional(latest.state);
+      }
+    };
+
+    if (navigator.locks) {
+      // Keep a single writable tab. Other tabs follow storage events and
+      // automatically become writable when the preceding tab closes.
+      void navigator.locks.request(APP_STORAGE_KEY, { signal: pending.signal }, async () => {
+        if (pending.signal.aborted) return;
+        enableWrites();
+        await new Promise<void>((resolve) => { release = resolve; });
+      }).catch(() => {
+        if (!pending.signal.aborted) {
+          setNotice({ type: 'error', message: 'هماهنگ‌سازی تب‌ها برای ذخیرهٔ ایمن انجام نشد.' });
+        }
+      });
+    } else {
+      // Older browsers still reject a write if their stored snapshot is stale.
+      enableWrites();
+    }
+
+    return () => {
+      writerRef.current = false;
+      pending.abort();
+      release?.();
+      window.removeEventListener('storage', onStorage);
+    };
+  }, [commitTransactional, syncFromStorage]);
+
   const createDeck = useCallback(
     (name: string): ActionResult<Deck> => {
       const result = createDeckInState(
@@ -278,10 +234,11 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
       if (!result.ok) {
         return result;
       }
-      commitState(result.state);
+      const saved = commitTransactional(result.state);
+      if (!saved.ok) return saved;
       return { ok: true, value: result.deck };
     },
-    [commitState],
+    [commitTransactional],
   );
 
   const updateDeck = useCallback(
@@ -295,22 +252,23 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
       if (!result.ok) {
         return result;
       }
-      commitState(result.state);
+      const saved = commitTransactional(result.state);
+      if (!saved.ok) return saved;
       return { ok: true, value: result.deck };
     },
-    [commitState],
+    [commitTransactional],
   );
 
   const deleteDeck = useCallback(
     (deckId: string) => {
       const nextState = deleteDeckInState(stateRef.current, deckId);
-      commitState(nextState);
+      if (!commitTransactional(nextState).ok) return;
       if (stateRef.current.activeSession === null) {
         clearStudyHistory();
         deadlineStoreRef.current?.clearAll();
       }
     },
-    [clearStudyHistory, commitState],
+    [clearStudyHistory, commitTransactional],
   );
 
   const createBasicCard = useCallback(
@@ -330,10 +288,11 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
       if (!result.ok) {
         return result;
       }
-      commitState(result.state);
+      const saved = commitTransactional(result.state);
+      if (!saved.ok) return saved;
       return { ok: true, value: result.card };
     },
-    [commitState],
+    [commitTransactional],
   );
 
   const updateFlashcard = useCallback(
@@ -352,10 +311,11 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
       if (!result.ok) {
         return result;
       }
-      commitState(result.state);
+      const saved = commitTransactional(result.state);
+      if (!saved.ok) return saved;
       return { ok: true, value: result.card };
     },
-    [commitState],
+    [commitTransactional],
   );
 
   const deleteFlashcard = useCallback(
@@ -366,12 +326,12 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
         cardId,
         Date.now(),
       );
-      commitState(nextState);
+      if (!commitTransactional(nextState).ok) return;
       if (nextState.activeSession !== prevSession) {
         clearStudyHistory();
       }
     },
-    [clearStudyHistory, commitState],
+    [clearStudyHistory, commitTransactional],
   );
 
   const createClozeCards = useCallback(
@@ -387,10 +347,11 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
       if (!result.ok) {
         return result;
       }
-      commitState(result.state);
+      const saved = commitTransactional(result.state);
+      if (!saved.ok) return saved;
       return { ok: true, value: result.cards };
     },
-    [commitState],
+    [commitTransactional],
   );
 
   const updateClozeGroup = useCallback(
@@ -409,13 +370,14 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
       if (!result.ok) {
         return result;
       }
-      commitState(result.state);
+      const saved = commitTransactional(result.state);
+      if (!saved.ok) return saved;
       if (result.state.activeSession !== prevSession) {
         clearStudyHistory();
       }
       return { ok: true, value: result.cards };
     },
-    [clearStudyHistory, commitState],
+    [clearStudyHistory, commitTransactional],
   );
 
   const deleteClozeGroup = useCallback(
@@ -426,12 +388,12 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
         clozeGroupId,
         Date.now(),
       );
-      commitState(nextState);
+      if (!commitTransactional(nextState).ok) return;
       if (nextState.activeSession !== prevSession) {
         clearStudyHistory();
       }
     },
-    [clearStudyHistory, commitState],
+    [clearStudyHistory, commitTransactional],
   );
 
   const startStudySession = useCallback(
@@ -627,6 +589,7 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
 
   const getOrCreateCardDeadline = useCallback(
     (cycleKey: string, durationSeconds?: number): number => {
+      window.clearTimeout(hiddenTimerRef.current);
       const store = deadlineStoreRef.current!;
       return store.getOrCreateDeadline(cycleKey, Date.now(), durationSeconds);
     },
@@ -641,12 +604,33 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
     deadlineStoreRef.current?.pruneExcept(activeCycleKey);
   }, []);
 
+  const continueHiddenCardTimer = useCallback(
+    (sessionId: string, cardId: string, cycleKey: string) => {
+      const deadlineMs = getCardDeadline(cycleKey);
+      if (deadlineMs === undefined) return;
+      window.clearTimeout(hiddenTimerRef.current);
+      const expire = () => {
+        if (getCardDeadline(cycleKey) !== deadlineMs) return;
+        const now = Date.now();
+        if (now < deadlineMs) {
+          hiddenTimerRef.current = window.setTimeout(expire, deadlineMs - now);
+          return;
+        }
+        submitStudyAnswer({ sessionId, cardId, deadlineMs, now, outcome: { kind: 'timeout' } });
+      };
+      hiddenTimerRef.current = window.setTimeout(expire, Math.max(0, deadlineMs - Date.now()));
+    },
+    [getCardDeadline, submitStudyAnswer],
+  );
+
+  useEffect(() => () => window.clearTimeout(hiddenTimerRef.current), []);
+
   const updateSettings = useCallback(
     (patch: Partial<AppSettings>) => {
       const nextState = updateSettingsInState(stateRef.current, patch);
-      commitState(nextState);
+      commitTransactional(nextState);
     },
-    [commitState],
+    [commitTransactional],
   );
 
   const importBackupDataset = useCallback(
@@ -664,15 +648,6 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
       return { ok: true, value: nextState };
     },
     [clearStudyHistory, commitTransactional],
-  );
-
-  const replaceState = useCallback(
-    (updater: (prev: PersistedAppState) => PersistedAppState) => {
-      const nextState = updater(stateRef.current);
-      commitState(nextState);
-      clearStudyHistory();
-    },
-    [clearStudyHistory, commitState],
   );
 
   const canUndoStudy =
@@ -719,9 +694,9 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
       getOrCreateCardDeadline,
       getCardDeadline,
       pruneCardDeadlines,
+      continueHiddenCardTimer,
       updateSettings,
       importBackupDataset,
-      replaceState,
     }),
     [
       state,
@@ -748,9 +723,9 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
       getOrCreateCardDeadline,
       getCardDeadline,
       pruneCardDeadlines,
+      continueHiddenCardTimer,
       updateSettings,
       importBackupDataset,
-      replaceState,
     ],
   );
 
@@ -759,12 +734,4 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
       {children}
     </AppStateContext.Provider>
   );
-}
-
-export function useAppState(): AppStateContextValue {
-  const ctx = useContext(AppStateContext);
-  if (!ctx) {
-    throw new Error('useAppState must be used within AppStateProvider');
-  }
-  return ctx;
 }

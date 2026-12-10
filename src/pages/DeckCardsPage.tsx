@@ -1,7 +1,8 @@
 import { useState, type FormEvent } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { ConfirmDialog } from '../components/ConfirmDialog';
-import { useAppState } from '../context/AppStateContext';
+import { useAppState } from '../context/useAppState';
+import { useReviewClock } from '../hooks/useReviewClock';
 import { getDeckStats, isCardDue } from '../core/leitner';
 import { getClozeGroupCards } from '../core/stateMutations';
 import type { Flashcard, FlashcardKind } from '../types';
@@ -52,6 +53,7 @@ export function DeckCardsPage() {
     deleteClozeGroup,
   } = useAppState();
 
+  const now = useReviewClock(flashcards);
   const [newKind, setNewKind] = useState<FlashcardKind>('basic');
   const [question, setQuestion] = useState('');
   const [answer, setAnswer] = useState('');
@@ -83,7 +85,6 @@ export function DeckCardsPage() {
     );
   }
 
-  const now = Date.now();
   const stats = getDeckStats(flashcards, deck.id, now);
   const deckCards = flashcards.filter((card) => card.deckId === deck.id);
 

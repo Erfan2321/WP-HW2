@@ -3,7 +3,7 @@ import { Link, useParams } from 'react-router-dom';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { StudySessionActive } from '../components/StudySessionActive';
 import { StudySessionSummaryView } from '../components/StudySessionSummaryView';
-import { useAppState } from '../context/AppStateContext';
+import { useAppState } from '../context/useAppState';
 import { getDeckStats } from '../core/leitner';
 import {
   getCurrentSessionCard,

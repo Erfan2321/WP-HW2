@@ -1,5 +1,5 @@
 import { NavLink, Outlet } from 'react-router-dom';
-import { useAppState } from '../context/AppStateContext';
+import { useAppState } from '../context/useAppState';
 
 const NAV_ITEMS = [
   { to: '/', label: 'مجموعه‌ها', end: true },

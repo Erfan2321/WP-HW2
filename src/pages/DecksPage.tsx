@@ -1,7 +1,8 @@
 import { useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { ConfirmDialog } from '../components/ConfirmDialog';
-import { useAppState } from '../context/AppStateContext';
+import { useAppState } from '../context/useAppState';
+import { useReviewClock } from '../hooks/useReviewClock';
 import { getDeckStats } from '../core/leitner';
 import type { Deck } from '../types';
 
@@ -9,6 +10,7 @@ export function DecksPage() {
   const { decks, flashcards, activeSession, createDeck, updateDeck, deleteDeck } =
     useAppState();
 
+  const now = useReviewClock(flashcards);
   const [newDeckName, setNewDeckName] = useState('');
   const [createError, setCreateError] = useState<string | null>(null);
 
@@ -18,7 +20,6 @@ export function DecksPage() {
 
   const [deckToDelete, setDeckToDelete] = useState<Deck | null>(null);
 
-  const now = Date.now();
 
   const handleCreateSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();

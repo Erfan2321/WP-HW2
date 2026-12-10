@@ -1,11 +1,9 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { useAppState } from '../context/AppStateContext';
-import {
-  filterFlashcards,
-  getNextCardDueTransitionAt,
-} from '../core/cardFilter';
+import { useAppState } from '../context/useAppState';
+import { filterFlashcards } from '../core/cardFilter';
 import { isCardDue } from '../core/leitner';
+import { useReviewClock } from '../hooks/useReviewClock';
 import type { ReviewFilterStatus } from '../types';
 import { formatReviewDateTime } from '../utils/formatDate';
 
@@ -22,35 +20,7 @@ export function AllCardsPage() {
   const { decks, flashcards } = useAppState();
   const [query, setQuery] = useState('');
   const [status, setStatus] = useState<ReviewFilterStatus>('all');
-  const [nowTick, setNowTick] = useState(() => Date.now());
-
-  // Automatically re-evaluate due/not-due badges and filter results without reload
-  // as soon as any card crosses its nextReviewAt boundary or the tab regains focus.
-  const nextTransitionAt = useMemo(
-    () => getNextCardDueTransitionAt(flashcards, nowTick),
-    [flashcards, nowTick],
-  );
-
-  useEffect(() => {
-    const refreshNow = () => setNowTick(Date.now());
-    document.addEventListener('visibilitychange', refreshNow);
-    window.addEventListener('focus', refreshNow);
-
-    let timeoutId: number | null = null;
-    if (nextTransitionAt !== null) {
-      const remaining = nextTransitionAt - Date.now();
-      const delay = Math.max(250, Math.min(remaining + 50, 30_000));
-      timeoutId = window.setTimeout(refreshNow, delay);
-    }
-
-    return () => {
-      document.removeEventListener('visibilitychange', refreshNow);
-      window.removeEventListener('focus', refreshNow);
-      if (timeoutId !== null) {
-        window.clearTimeout(timeoutId);
-      }
-    };
-  }, [nextTransitionAt, nowTick]);
+  const nowTick = useReviewClock(flashcards);
 
   const deckNamesById = useMemo(() => {
     const map = new Map<string, string>();
