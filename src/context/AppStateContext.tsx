@@ -10,9 +10,12 @@ import {
 } from 'react';
 import {
   createBasicCardInState,
+  createClozeCardsInState,
   createDeckInState,
+  deleteClozeGroupInState,
   deleteDeckInState,
   deleteFlashcardInState,
+  updateClozeGroupInState,
   updateDeckInState,
   updateFlashcardInState,
   updateSettingsInState,
@@ -21,6 +24,7 @@ import { loadAppState, saveAppState } from '../storage/index.ts';
 import type {
   AppSettings,
   BasicFlashcard,
+  ClozeFlashcard,
   Deck,
   Flashcard,
   PersistedAppState,
@@ -58,6 +62,15 @@ interface AppStateContextValue {
     answer: string,
   ) => ActionResult<Flashcard>;
   deleteFlashcard: (cardId: string) => void;
+  createClozeCards: (
+    deckId: string,
+    sourceText: string,
+  ) => ActionResult<ClozeFlashcard[]>;
+  updateClozeGroup: (
+    clozeGroupId: string,
+    sourceText: string,
+  ) => ActionResult<ClozeFlashcard[]>;
+  deleteClozeGroup: (clozeGroupId: string) => void;
   updateSettings: (patch: Partial<AppSettings>) => void;
   replaceState: (
     updater: (prev: PersistedAppState) => PersistedAppState,
@@ -246,6 +259,55 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
     [commitState],
   );
 
+  const createClozeCards = useCallback(
+    (deckId: string, sourceText: string): ActionResult<ClozeFlashcard[]> => {
+      const result = createClozeCardsInState(
+        stateRef.current,
+        deckId,
+        sourceText,
+        generateId('cloze'),
+        () => generateId('card'),
+        Date.now(),
+      );
+      if (!result.ok) {
+        return result;
+      }
+      commitState(result.state);
+      return { ok: true, value: result.cards };
+    },
+    [commitState],
+  );
+
+  const updateClozeGroup = useCallback(
+    (
+      clozeGroupId: string,
+      sourceText: string,
+    ): ActionResult<ClozeFlashcard[]> => {
+      const result = updateClozeGroupInState(
+        stateRef.current,
+        clozeGroupId,
+        sourceText,
+        () => generateId('card'),
+        Date.now(),
+      );
+      if (!result.ok) {
+        return result;
+      }
+      commitState(result.state);
+      return { ok: true, value: result.cards };
+    },
+    [commitState],
+  );
+
+  const deleteClozeGroup = useCallback(
+    (clozeGroupId: string) => {
+      commitState(
+        deleteClozeGroupInState(stateRef.current, clozeGroupId, Date.now()),
+      );
+    },
+    [commitState],
+  );
+
   const updateSettings = useCallback(
     (patch: Partial<AppSettings>) => {
       const nextState = updateSettingsInState(stateRef.current, patch);
@@ -277,6 +339,9 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
       createBasicCard,
       updateFlashcard,
       deleteFlashcard,
+      createClozeCards,
+      updateClozeGroup,
+      deleteClozeGroup,
       updateSettings,
       replaceState,
     }),
@@ -290,6 +355,9 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
       createBasicCard,
       updateFlashcard,
       deleteFlashcard,
+      createClozeCards,
+      updateClozeGroup,
+      deleteClozeGroup,
       updateSettings,
       replaceState,
     ],

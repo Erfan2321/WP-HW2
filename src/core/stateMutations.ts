@@ -1,11 +1,13 @@
 import type {
   AppSettings,
   BasicFlashcard,
+  ClozeFlashcard,
   Deck,
   Flashcard,
   PersistedAppState,
   StudySession,
 } from '../types/index.ts';
+import { reconcileClozeGroup } from './cloze.ts';
 import { createInitialCardSchedule } from './leitner.ts';
 
 export type ValidationResult<T> =
@@ -206,6 +208,12 @@ export function updateFlashcardInState(
   if (!target) {
     return { ok: false, error: 'فلش‌کارت مورد نظر پیدا نشد.' };
   }
+  if (target.kind === 'cloze') {
+    return {
+      ok: false,
+      error: 'سوال و پاسخ کارت جای خالی از متن گروه ساخته می‌شود؛ متن گروه را ویرایش کنید.',
+    };
+  }
 
   const validation = validateFlashcardContent(question, answer);
   if (!validation.ok) {
@@ -294,18 +302,163 @@ export function deleteFlashcardInState(
   cardId: string,
   now: number = Date.now(),
 ): PersistedAppState {
-  const nextFlashcards = state.flashcards.filter((card) => card.id !== cardId);
-  const nextActiveSession = reconcileSessionAfterCardDelete(
-    state.activeSession,
-    cardId,
-    now,
-  );
+  return deleteFlashcardsInState(state, [cardId], now);
+}
 
+/** Removes several cards in one step, reconciling the session for each id. */
+export function deleteFlashcardsInState(
+  state: PersistedAppState,
+  cardIds: readonly string[],
+  now: number = Date.now(),
+): PersistedAppState {
+  if (cardIds.length === 0) {
+    return state;
+  }
+  const removed = new Set(cardIds);
   return {
     ...state,
-    flashcards: nextFlashcards,
-    activeSession: nextActiveSession,
+    flashcards: state.flashcards.filter((card) => !removed.has(card.id)),
+    activeSession: reconcileSessionAfterCardsDelete(
+      state.activeSession,
+      removed,
+      now,
+    ),
   };
+}
+
+function reconcileSessionAfterCardsDelete(
+  session: StudySession | null,
+  deletedCardIds: Iterable<string>,
+  now: number,
+): StudySession | null {
+  let next = session;
+  for (const id of deletedCardIds) {
+    next = reconcileSessionAfterCardDelete(next, id, now);
+  }
+  return next;
+}
+
+export type ClozeGroupMutationResult =
+  | { ok: true; state: PersistedAppState; cards: ClozeFlashcard[] }
+  | { ok: false; error: string };
+
+export function getClozeGroupCards(
+  cards: readonly Flashcard[],
+  clozeGroupId: string,
+): ClozeFlashcard[] {
+  return cards
+    .filter(
+      (card): card is ClozeFlashcard =>
+        card.kind === 'cloze' && card.clozeGroupId === clozeGroupId,
+    )
+    .sort((a, b) => a.clozeIndex - b.clozeIndex);
+}
+
+export function createClozeCardsInState(
+  state: PersistedAppState,
+  deckId: string,
+  sourceText: string,
+  clozeGroupId: string,
+  createId: () => string,
+  now: number = Date.now(),
+): ClozeGroupMutationResult {
+  if (!state.decks.some((deck) => deck.id === deckId)) {
+    return { ok: false, error: 'مجموعه مورد نظر پیدا نشد.' };
+  }
+  if (getClozeGroupCards(state.flashcards, clozeGroupId).length > 0) {
+    return { ok: false, error: 'شناسهٔ گروه جای خالی تکراری است.' };
+  }
+
+  const result = reconcileClozeGroup({
+    sourceText,
+    deckId,
+    clozeGroupId,
+    existingCards: [],
+    createId,
+    now,
+  });
+  if (!result.ok) {
+    return result;
+  }
+
+  return {
+    ok: true,
+    cards: result.value.cards,
+    state: {
+      ...state,
+      flashcards: [...state.flashcards, ...result.value.cards],
+    },
+  };
+}
+
+/**
+ * Applies a whole cloze-group edit atomically. On validation failure the
+ * original state is untouched. Removed blanks go through the same session
+ * reconciliation as single-card deletes; new cards never join a running session.
+ */
+export function updateClozeGroupInState(
+  state: PersistedAppState,
+  clozeGroupId: string,
+  sourceText: string,
+  createId: () => string,
+  now: number = Date.now(),
+): ClozeGroupMutationResult {
+  const existing = getClozeGroupCards(state.flashcards, clozeGroupId);
+  const first = existing[0];
+  if (!first) {
+    return { ok: false, error: 'گروه جای خالی مورد نظر پیدا نشد.' };
+  }
+
+  const result = reconcileClozeGroup({
+    sourceText,
+    deckId: first.deckId,
+    clozeGroupId,
+    existingCards: existing,
+    createId,
+    now,
+  });
+  if (!result.ok) {
+    return result;
+  }
+
+  // Keep the group at its original position in the card list.
+  const nextFlashcards: Flashcard[] = [];
+  let inserted = false;
+  for (const card of state.flashcards) {
+    if (card.kind === 'cloze' && card.clozeGroupId === clozeGroupId) {
+      if (!inserted) {
+        nextFlashcards.push(...result.value.cards);
+        inserted = true;
+      }
+      continue;
+    }
+    nextFlashcards.push(card);
+  }
+
+  return {
+    ok: true,
+    cards: result.value.cards,
+    state: {
+      ...state,
+      flashcards: nextFlashcards,
+      activeSession: reconcileSessionAfterCardsDelete(
+        state.activeSession,
+        result.value.removedIds,
+        now,
+      ),
+    },
+  };
+}
+
+export function deleteClozeGroupInState(
+  state: PersistedAppState,
+  clozeGroupId: string,
+  now: number = Date.now(),
+): PersistedAppState {
+  const ids = getClozeGroupCards(state.flashcards, clozeGroupId).map(
+    (card) => card.id,
+  );
+  return deleteFlashcardsInState(state, ids, now);
 }
 
 export function updateSettingsInState(

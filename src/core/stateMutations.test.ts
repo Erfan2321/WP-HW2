@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { createDefaultAppState, sanitizeAppState } from '../storage/index.ts';
+import { getDeckStats } from './leitner.ts';
 import {
   createBasicCardInState,
+  createClozeCardsInState,
   createDeckInState,
+  deleteClozeGroupInState,
   deleteDeckInState,
   deleteFlashcardInState,
+  updateClozeGroupInState,
   updateDeckInState,
   updateFlashcardInState,
   updateSettingsInState,
@@ -232,5 +236,139 @@ describe('Flashcard CRUD and session reconciliation', () => {
     const updated = updateSettingsInState(base, { intervalUnit: 'minutes' });
     assert.equal(updated.settings.intervalUnit, 'minutes');
     assert.equal(updated.settings.timedModeSeconds, 15);
+  });
+});
+
+describe('Cloze group mutations', () => {
+  const SOURCE = 'پایتخت ایران [[تهران]] و پایتخت فرانسه [[پاریس]] است';
+
+  function ids(prefix: string): () => string {
+    let n = 0;
+    return () => `${prefix}-${++n}`;
+  }
+
+  function setup() {
+    const d1 = createDeckInState(createDefaultAppState(), 'Geo', 'd1', NOW);
+    assert.ok(d1.ok);
+    const basic = createBasicCardInState(d1.state, 'd1', 'Q', 'A', 'b1', NOW);
+    assert.ok(basic.ok);
+    const cloze = createClozeCardsInState(basic.state, 'd1', SOURCE, 'g1', ids('c'), NOW);
+    assert.ok(cloze.ok);
+    return cloze.state;
+  }
+
+  it('creates one independent card per blank and counts them in deck stats', () => {
+    const state = setup();
+    assert.deepEqual(
+      state.flashcards.map((c) => c.id),
+      ['b1', 'c-1', 'c-2'],
+    );
+    const stats = getDeckStats(state.flashcards, 'd1', NOW);
+    assert.equal(stats.totalCards, 3);
+    assert.equal(stats.dueCards, 3);
+    assert.equal(sanitizeAppState(state).recoveredFromCorruption, false);
+  });
+
+  it('rejects invalid cloze text without touching state', () => {
+    const state = setup();
+    const bad = createClozeCardsInState(state, 'd1', 'بدون [[ بسته', 'g2', ids('x'), NOW);
+    assert.equal(bad.ok, false);
+    const badEdit = updateClozeGroupInState(state, 'g1', '[[]]', ids('x'), NOW);
+    assert.equal(badEdit.ok, false);
+    assert.equal(state.flashcards.length, 3);
+  });
+
+  it('blocks editing generated cloze question/answer through the basic path', () => {
+    const state = setup();
+    const result = updateFlashcardInState(state, 'c-1', 'hack', 'hack', NOW);
+    assert.equal(result.ok, false);
+  });
+
+  it('edits a group in one mutation, preserving schedules and keeping list position', () => {
+    const state = setup();
+    const promoted = {
+      ...state,
+      flashcards: state.flashcards.map((c) =>
+        c.id === 'c-2' ? { ...c, box: 3 as const, nextReviewAt: NOW + 50_000 } : c,
+      ),
+    };
+    const edited = updateClozeGroupInState(
+      promoted,
+      'g1',
+      'پایتخت فرانسه [[پاریس]] است و پایتخت آلمان [[برلین]].',
+      ids('n'),
+      NOW + 10,
+    );
+    assert.ok(edited.ok);
+    assert.deepEqual(
+      edited.state.flashcards.map((c) => [c.id, c.box, c.nextReviewAt]),
+      [
+        ['b1', 1, NOW],
+        ['c-2', 3, NOW + 50_000],
+        ['n-1', 1, NOW + 10],
+      ],
+    );
+    assert.equal(sanitizeAppState(edited.state).recoveredFromCorruption, false);
+  });
+
+  it('reconciles the active session after removing several cloze cards and never adds new ones', () => {
+    const state = setup();
+    const withSession = {
+      ...state,
+      activeSession: {
+        id: 's1',
+        deckId: 'd1',
+        mode: 'normal' as const,
+        cardIds: ['b1', 'c-1', 'c-2'],
+        currentIndex: 1,
+        phase: 'answer' as const,
+        status: 'in-progress' as const,
+        startedAt: NOW,
+        finishedAt: null,
+        stats: {
+          totalCards: 3,
+          answeredCount: 1,
+          correctCount: 1,
+          wrongCount: 0,
+          boxChangedCount: 1,
+          timedOutCount: 0,
+        },
+      },
+    };
+
+    // Change both blanks: c-1 and c-2 are removed, two new cards are created.
+    const edited = updateClozeGroupInState(withSession, 'g1', '[[الف]] و [[ب]]', ids('n'), NOW + 1);
+    assert.ok(edited.ok);
+    const session = edited.state.activeSession;
+    assert.ok(session);
+    assert.deepEqual(session.cardIds, ['b1']);
+    assert.equal(session.status, 'completed');
+    assert.equal(session.stats.totalCards, 1);
+    assert.equal(session.stats.answeredCount, 1);
+    assert.equal(sanitizeAppState(edited.state).recoveredFromCorruption, false);
+
+    // Deleting the group from a session where its cards are still pending.
+    const atStart = {
+      ...withSession,
+      activeSession: {
+        ...withSession.activeSession,
+        currentIndex: 0,
+        phase: 'question' as const,
+        stats: { ...withSession.activeSession.stats, answeredCount: 0, correctCount: 0, boxChangedCount: 0 },
+      },
+    };
+    const deleted = deleteClozeGroupInState(atStart, 'g1', NOW + 2);
+    assert.deepEqual(deleted.flashcards.map((c) => c.id), ['b1']);
+    assert.deepEqual(deleted.activeSession?.cardIds, ['b1']);
+    assert.equal(deleted.activeSession?.stats.totalCards, 1);
+    assert.equal(deleted.activeSession?.currentIndex, 0);
+    assert.equal(sanitizeAppState(deleted).recoveredFromCorruption, false);
+  });
+
+  it('cascade-deletes basic and cloze cards with their deck', () => {
+    const state = setup();
+    const afterDelete = deleteDeckInState(state, 'd1');
+    assert.equal(afterDelete.flashcards.length, 0);
+    assert.equal(afterDelete.decks.length, 0);
   });
 });

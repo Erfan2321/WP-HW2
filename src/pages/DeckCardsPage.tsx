@@ -3,8 +3,41 @@ import { Link, useParams } from 'react-router-dom';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { useAppState } from '../context/AppStateContext';
 import { getDeckStats, isCardDue } from '../core/leitner';
-import type { Flashcard } from '../types';
+import { getClozeGroupCards } from '../core/stateMutations';
+import type { Flashcard, FlashcardKind } from '../types';
 import { formatReviewDateTime } from '../utils/formatDate';
+
+const CLOZE_EXAMPLE = 'پایتخت ایران [[تهران]] و پایتخت فرانسه [[پاریس]] است';
+
+const KIND_OPTIONS: ReadonlyArray<{
+  value: FlashcardKind;
+  title: string;
+  description: string;
+}> = [
+  { value: 'basic', title: 'عادی', description: 'یک سوال و یک پاسخ' },
+  {
+    value: 'cloze',
+    title: 'جای خالی',
+    description: 'هر [[...]] یک کارت مستقل می‌سازد',
+  },
+];
+
+type EditTarget =
+  | { kind: 'basic'; cardId: string }
+  | { kind: 'cloze'; cardId: string; groupId: string };
+
+type DeleteTarget =
+  | { kind: 'basic'; cardId: string }
+  | { kind: 'cloze'; groupId: string; count: number };
+
+function ClozeHint() {
+  return (
+    <p className="form-hint">
+      هر بخش داخل <bdi>[[...]]</bdi> یک جای خالی است. مثال:{' '}
+      <bdi>{CLOZE_EXAMPLE}</bdi>
+    </p>
+  );
+}
 
 export function DeckCardsPage() {
   const { deckId } = useParams();
@@ -14,18 +47,24 @@ export function DeckCardsPage() {
     createBasicCard,
     updateFlashcard,
     deleteFlashcard,
+    createClozeCards,
+    updateClozeGroup,
+    deleteClozeGroup,
   } = useAppState();
 
+  const [newKind, setNewKind] = useState<FlashcardKind>('basic');
   const [question, setQuestion] = useState('');
   const [answer, setAnswer] = useState('');
+  const [clozeSource, setClozeSource] = useState('');
   const [createError, setCreateError] = useState<string | null>(null);
 
-  const [editingCardId, setEditingCardId] = useState<string | null>(null);
+  const [editing, setEditing] = useState<EditTarget | null>(null);
   const [editQuestion, setEditQuestion] = useState('');
   const [editAnswer, setEditAnswer] = useState('');
+  const [editClozeSource, setEditClozeSource] = useState('');
   const [editError, setEditError] = useState<string | null>(null);
 
-  const [cardToDelete, setCardToDelete] = useState<Flashcard | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
 
   const deck = deckId ? decks.find((item) => item.id === deckId) : undefined;
 
@@ -48,35 +87,68 @@ export function DeckCardsPage() {
   const stats = getDeckStats(flashcards, deck.id, now);
   const deckCards = flashcards.filter((card) => card.deckId === deck.id);
 
+  const clearCreateError = () => {
+    if (createError) {
+      setCreateError(null);
+    }
+  };
+
+  const clearEditError = () => {
+    if (editError) {
+      setEditError(null);
+    }
+  };
+
   const handleCreateSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const result = createBasicCard(deck.id, question, answer);
-    if (!result.ok) {
-      setCreateError(result.error);
-      return;
+    if (newKind === 'cloze') {
+      const result = createClozeCards(deck.id, clozeSource);
+      if (!result.ok) {
+        setCreateError(result.error);
+        return;
+      }
+      setClozeSource('');
+    } else {
+      const result = createBasicCard(deck.id, question, answer);
+      if (!result.ok) {
+        setCreateError(result.error);
+        return;
+      }
+      setQuestion('');
+      setAnswer('');
     }
-    setQuestion('');
-    setAnswer('');
     setCreateError(null);
   };
 
   const startEditing = (card: Flashcard) => {
-    setEditingCardId(card.id);
+    setEditError(null);
+    if (card.kind === 'cloze') {
+      setEditing({ kind: 'cloze', cardId: card.id, groupId: card.clozeGroupId });
+      setEditClozeSource(card.clozeSourceText);
+      return;
+    }
+    setEditing({ kind: 'basic', cardId: card.id });
     setEditQuestion(card.question);
     setEditAnswer(card.answer);
-    setEditError(null);
   };
 
   const cancelEditing = () => {
-    setEditingCardId(null);
+    setEditing(null);
     setEditQuestion('');
     setEditAnswer('');
+    setEditClozeSource('');
     setEditError(null);
   };
 
-  const handleEditSubmit = (event: FormEvent<HTMLFormElement>, cardId: string) => {
+  const handleEditSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const result = updateFlashcard(cardId, editQuestion, editAnswer);
+    if (!editing) {
+      return;
+    }
+    const result =
+      editing.kind === 'cloze'
+        ? updateClozeGroup(editing.groupId, editClozeSource)
+        : updateFlashcard(editing.cardId, editQuestion, editAnswer);
     if (!result.ok) {
       setEditError(result.error);
       return;
@@ -84,16 +156,108 @@ export function DeckCardsPage() {
     cancelEditing();
   };
 
-  const handleConfirmDelete = () => {
-    if (!cardToDelete) {
+  const requestDelete = (card: Flashcard) => {
+    if (card.kind === 'cloze') {
+      setDeleteTarget({
+        kind: 'cloze',
+        groupId: card.clozeGroupId,
+        count: getClozeGroupCards(flashcards, card.clozeGroupId).length,
+      });
       return;
     }
-    deleteFlashcard(cardToDelete.id);
-    if (editingCardId === cardToDelete.id) {
-      cancelEditing();
-    }
-    setCardToDelete(null);
+    setDeleteTarget({ kind: 'basic', cardId: card.id });
   };
+
+  const handleConfirmDelete = () => {
+    if (!deleteTarget) {
+      return;
+    }
+    if (deleteTarget.kind === 'cloze') {
+      deleteClozeGroup(deleteTarget.groupId);
+      if (editing?.kind === 'cloze' && editing.groupId === deleteTarget.groupId) {
+        cancelEditing();
+      }
+    } else {
+      deleteFlashcard(deleteTarget.cardId);
+      if (editing?.cardId === deleteTarget.cardId) {
+        cancelEditing();
+      }
+    }
+    setDeleteTarget(null);
+  };
+
+  const renderEditForm = (card: Flashcard) => (
+    <form onSubmit={handleEditSubmit} noValidate className="stack-sm">
+      {card.kind === 'cloze' ? (
+        <div className="form-field">
+          <label htmlFor={`edit-cloze-${card.id}`} className="form-label">
+            متن گروه جای خالی
+          </label>
+          <textarea
+            id={`edit-cloze-${card.id}`}
+            className="textarea"
+            value={editClozeSource}
+            onChange={(event) => {
+              setEditClozeSource(event.target.value);
+              clearEditError();
+            }}
+          />
+          <p className="form-hint">
+            جای خالی‌های بدون تغییر، جعبه و زمان مرور خود را حفظ می‌کنند؛ جای
+            خالی جدید یا تغییرکرده از جعبه ۱ شروع می‌شود.
+          </p>
+        </div>
+      ) : (
+        <div className="form-row">
+          <div className="form-field">
+            <label htmlFor={`edit-q-${card.id}`} className="form-label">
+              سوال
+            </label>
+            <textarea
+              id={`edit-q-${card.id}`}
+              className="textarea"
+              value={editQuestion}
+              onChange={(event) => {
+                setEditQuestion(event.target.value);
+                clearEditError();
+              }}
+            />
+          </div>
+          <div className="form-field">
+            <label htmlFor={`edit-a-${card.id}`} className="form-label">
+              پاسخ
+            </label>
+            <textarea
+              id={`edit-a-${card.id}`}
+              className="textarea"
+              value={editAnswer}
+              onChange={(event) => {
+                setEditAnswer(event.target.value);
+                clearEditError();
+              }}
+            />
+          </div>
+        </div>
+      )}
+      {editError && (
+        <p className="form-error" role="alert">
+          {editError}
+        </p>
+      )}
+      <div className="form-actions">
+        <button type="submit" className="btn btn-primary btn-sm">
+          ذخیره تغییرات
+        </button>
+        <button
+          type="button"
+          className="btn btn-secondary btn-sm"
+          onClick={cancelEditing}
+        >
+          انصراف
+        </button>
+      </div>
+    </form>
+  );
 
   return (
     <section className="container stack">
@@ -128,42 +292,90 @@ export function DeckCardsPage() {
       <div className="surface-card">
         <form onSubmit={handleCreateSubmit} noValidate className="stack">
           <h2 className="deck-card-title">افزودن فلش‌کارت جدید</h2>
-          <div className="form-row">
+
+          <fieldset className="settings-options kind-options">
+            <legend className="form-label">نوع کارت</legend>
+            {KIND_OPTIONS.map((option) => {
+              const isSelected = newKind === option.value;
+              return (
+                <label
+                  key={option.value}
+                  className={
+                    isSelected ? 'setting-option selected' : 'setting-option'
+                  }
+                >
+                  <input
+                    type="radio"
+                    name="newCardKind"
+                    value={option.value}
+                    checked={isSelected}
+                    onChange={() => {
+                      setNewKind(option.value);
+                      setCreateError(null);
+                    }}
+                  />
+                  <span>
+                    <span className="setting-option-title">{option.title}</span>
+                    <span className="setting-option-desc">
+                      {option.description}
+                    </span>
+                  </span>
+                </label>
+              );
+            })}
+          </fieldset>
+
+          {newKind === 'cloze' ? (
             <div className="form-field">
-              <label htmlFor="new-card-question" className="form-label">
-                سوال
+              <label htmlFor="new-card-cloze" className="form-label">
+                متن با جای خالی
               </label>
               <textarea
-                id="new-card-question"
+                id="new-card-cloze"
                 className="textarea"
-                placeholder="متن سوال یا مفهوم مورد نظر را وارد کنید..."
-                value={question}
+                placeholder={CLOZE_EXAMPLE}
+                value={clozeSource}
                 onChange={(event) => {
-                  setQuestion(event.target.value);
-                  if (createError) {
-                    setCreateError(null);
-                  }
+                  setClozeSource(event.target.value);
+                  clearCreateError();
                 }}
               />
+              <ClozeHint />
             </div>
-            <div className="form-field">
-              <label htmlFor="new-card-answer" className="form-label">
-                پاسخ
-              </label>
-              <textarea
-                id="new-card-answer"
-                className="textarea"
-                placeholder="پاسخ صحیح را وارد کنید..."
-                value={answer}
-                onChange={(event) => {
-                  setAnswer(event.target.value);
-                  if (createError) {
-                    setCreateError(null);
-                  }
-                }}
-              />
+          ) : (
+            <div className="form-row">
+              <div className="form-field">
+                <label htmlFor="new-card-question" className="form-label">
+                  سوال
+                </label>
+                <textarea
+                  id="new-card-question"
+                  className="textarea"
+                  placeholder="متن سوال یا مفهوم مورد نظر را وارد کنید..."
+                  value={question}
+                  onChange={(event) => {
+                    setQuestion(event.target.value);
+                    clearCreateError();
+                  }}
+                />
+              </div>
+              <div className="form-field">
+                <label htmlFor="new-card-answer" className="form-label">
+                  پاسخ
+                </label>
+                <textarea
+                  id="new-card-answer"
+                  className="textarea"
+                  placeholder="پاسخ صحیح را وارد کنید..."
+                  value={answer}
+                  onChange={(event) => {
+                    setAnswer(event.target.value);
+                    clearCreateError();
+                  }}
+                />
+              </div>
             </div>
-          </div>
+          )}
 
           {createError && (
             <p className="form-error" role="alert">
@@ -173,7 +385,7 @@ export function DeckCardsPage() {
 
           <div className="form-actions">
             <button type="submit" className="btn btn-primary">
-              افزودن کارت
+              {newKind === 'cloze' ? 'ساخت کارت‌های جای خالی' : 'افزودن کارت'}
             </button>
           </div>
         </form>
@@ -191,12 +403,18 @@ export function DeckCardsPage() {
         <div className="cards-list">
           {deckCards.map((card) => {
             const due = isCardDue(card, now);
-            const isEditing = editingCardId === card.id;
+            const isEditing = editing?.cardId === card.id;
+            const isCloze = card.kind === 'cloze';
 
             return (
               <article key={card.id} className="flashcard-item">
                 <div className="flashcard-meta">
                   <div className="flashcard-badges">
+                    {isCloze && (
+                      <span className="badge badge-warning">
+                        جای خالی {card.clozeIndex + 1}
+                      </span>
+                    )}
                     <span className="badge badge-neutral">جعبه {card.box}</span>
                     {due ? (
                       <span className="badge badge-primary">آماده مرور</span>
@@ -213,83 +431,21 @@ export function DeckCardsPage() {
                         className="btn btn-secondary btn-sm"
                         onClick={() => startEditing(card)}
                       >
-                        ویرایش
+                        {isCloze ? 'ویرایش متن گروه' : 'ویرایش'}
                       </button>
                       <button
                         type="button"
                         className="btn btn-danger-soft btn-sm"
-                        onClick={() => setCardToDelete(card)}
+                        onClick={() => requestDelete(card)}
                       >
-                        حذف
+                        {isCloze ? 'حذف گروه جای خالی' : 'حذف'}
                       </button>
                     </div>
                   )}
                 </div>
 
                 {isEditing ? (
-                  <form
-                    onSubmit={(event) => handleEditSubmit(event, card.id)}
-                    noValidate
-                    className="stack-sm"
-                  >
-                    <div className="form-row">
-                      <div className="form-field">
-                        <label
-                          htmlFor={`edit-q-${card.id}`}
-                          className="form-label"
-                        >
-                          سوال
-                        </label>
-                        <textarea
-                          id={`edit-q-${card.id}`}
-                          className="textarea"
-                          value={editQuestion}
-                          onChange={(event) => {
-                            setEditQuestion(event.target.value);
-                            if (editError) {
-                              setEditError(null);
-                            }
-                          }}
-                        />
-                      </div>
-                      <div className="form-field">
-                        <label
-                          htmlFor={`edit-a-${card.id}`}
-                          className="form-label"
-                        >
-                          پاسخ
-                        </label>
-                        <textarea
-                          id={`edit-a-${card.id}`}
-                          className="textarea"
-                          value={editAnswer}
-                          onChange={(event) => {
-                            setEditAnswer(event.target.value);
-                            if (editError) {
-                              setEditError(null);
-                            }
-                          }}
-                        />
-                      </div>
-                    </div>
-                    {editError && (
-                      <p className="form-error" role="alert">
-                        {editError}
-                      </p>
-                    )}
-                    <div className="form-actions">
-                      <button type="submit" className="btn btn-primary btn-sm">
-                        ذخیره تغییرات
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-secondary btn-sm"
-                        onClick={cancelEditing}
-                      >
-                        انصراف
-                      </button>
-                    </div>
-                  </form>
+                  renderEditForm(card)
                 ) : (
                   <div className="flashcard-content">
                     <div>
@@ -309,13 +465,23 @@ export function DeckCardsPage() {
       )}
 
       <ConfirmDialog
-        open={cardToDelete !== null}
-        title="حذف فلش‌کارت"
-        description="آیا از حذف این فلش‌کارت مطمئن هستید؟ این عمل قابل بازگشت نیست."
-        confirmLabel="بله، حذف شود"
+        open={deleteTarget !== null}
+        title={
+          deleteTarget?.kind === 'cloze' ? 'حذف گروه جای خالی' : 'حذف فلش‌کارت'
+        }
+        description={
+          deleteTarget?.kind === 'cloze'
+            ? `این گروه شامل ${deleteTarget.count} کارت است و همهٔ آن‌ها همراه با سابقهٔ مرورشان حذف می‌شوند. این عمل قابل بازگشت نیست.`
+            : 'آیا از حذف این فلش‌کارت مطمئن هستید؟ این عمل قابل بازگشت نیست.'
+        }
+        confirmLabel={
+          deleteTarget?.kind === 'cloze'
+            ? `بله، ${deleteTarget.count} کارت حذف شود`
+            : 'بله، حذف شود'
+        }
         cancelLabel="انصراف"
         onConfirm={handleConfirmDelete}
-        onCancel={() => setCardToDelete(null)}
+        onCancel={() => setDeleteTarget(null)}
       />
     </section>
   );

@@ -333,6 +333,23 @@ select {
   font-weight: 500;
 }
 
+.form-hint {
+  margin: var(--space-1) 0 0;
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+  line-height: 1.6;
+}
+
+.kind-options {
+  border: none;
+  margin: 0;
+  padding: 0;
+}
+
+.kind-options legend {
+  margin-bottom: var(--space-2);
+}
+
 .form-actions {
   display: flex;
   align-items: center;
