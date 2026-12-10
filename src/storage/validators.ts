@@ -15,6 +15,11 @@ import {
   type StudySessionStats,
   type StudySessionStatus,
 } from '../types/index.ts';
+import { isClozeMetadataConsistent } from '../core/cloze.ts';
+import { normalizeDeckName } from '../core/stateMutations.ts';
+
+/** Largest absolute millisecond value a JS Date can represent. */
+export const MAX_DATE_MS = 8.64e15;
 
 export interface SanitizeResult {
   state: PersistedAppState;
@@ -52,6 +57,11 @@ export function isNonEmptyString(value: unknown): value is string {
 
 export function isFiniteNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value);
+}
+
+/** Non-negative, finite and representable by Date (safe for Intl formatters). */
+export function isValidTimestamp(value: unknown): value is number {
+  return isFiniteNumber(value) && value >= 0 && value <= MAX_DATE_MS;
 }
 
 export function isNonNegativeInteger(value: unknown): value is number {
@@ -100,8 +110,8 @@ export function isValidDeck(value: unknown): value is Deck {
   return (
     isNonEmptyString(value['id']) &&
     isNonEmptyString(value['name']) &&
-    isFiniteNumber(value['createdAt']) &&
-    isFiniteNumber(value['updatedAt'])
+    isValidTimestamp(value['createdAt']) &&
+    isValidTimestamp(value['updatedAt'])
   );
 }
 
@@ -112,9 +122,9 @@ function hasValidFlashcardBase(value: Record<string, unknown>): boolean {
     isNonEmptyString(value['question']) &&
     isNonEmptyString(value['answer']) &&
     isLeitnerBox(value['box']) &&
-    isFiniteNumber(value['nextReviewAt']) &&
-    isFiniteNumber(value['createdAt']) &&
-    isFiniteNumber(value['updatedAt'])
+    isValidTimestamp(value['nextReviewAt']) &&
+    isValidTimestamp(value['createdAt']) &&
+    isValidTimestamp(value['updatedAt'])
   );
 }
 
@@ -129,14 +139,39 @@ export function isValidClozeFlashcard(value: unknown): value is ClozeFlashcard {
   if (!isRecord(value)) {
     return false;
   }
+  const clozeSourceText = value['clozeSourceText'];
+  const clozeIndex = value['clozeIndex'];
+  const clozeText = value['clozeText'];
   return (
     value['kind'] === 'cloze' &&
     hasValidFlashcardBase(value) &&
     isNonEmptyString(value['clozeGroupId']) &&
-    isNonEmptyString(value['clozeSourceText']) &&
-    isNonNegativeInteger(value['clozeIndex']) &&
-    isNonEmptyString(value['clozeText'])
+    isNonEmptyString(clozeSourceText) &&
+    isNonNegativeInteger(clozeIndex) &&
+    isNonEmptyString(clozeText) &&
+    isClozeMetadataConsistent({ clozeSourceText, clozeIndex, clozeText })
   );
+}
+
+/** Returns the stored version if it is a well-formed but unsupported version. */
+export function getUnsupportedSchemaVersion(raw: unknown): number | null {
+  if (!isRecord(raw)) {
+    return null;
+  }
+  const version = raw['schemaVersion'];
+  return isPositiveInteger(version) && version !== CURRENT_SCHEMA_VERSION
+    ? version
+    : null;
+}
+
+function makeUniqueDeckName(name: string, taken: ReadonlySet<string>): string {
+  let suffix = 2;
+  let candidate = `${name} (${suffix})`;
+  while (taken.has(normalizeDeckName(candidate))) {
+    suffix += 1;
+    candidate = `${name} (${suffix})`;
+  }
+  return candidate;
 }
 
 export function isValidFlashcard(value: unknown): value is Flashcard {
@@ -213,17 +248,25 @@ function sanitizeDecks(
 
   const decks: Deck[] = [];
   const validDeckIds = new Set<string>();
+  const takenNames = new Set<string>();
   let droppedCount = 0;
+  let renamedCount = 0;
 
   for (const item of raw) {
     if (!isValidDeck(item) || validDeckIds.has(item.id)) {
       droppedCount += 1;
       continue;
     }
+    let name = item.name.trim();
+    if (takenNames.has(normalizeDeckName(name))) {
+      name = makeUniqueDeckName(name, takenNames);
+      renamedCount += 1;
+    }
+    takenNames.add(normalizeDeckName(name));
     validDeckIds.add(item.id);
     decks.push({
       id: item.id,
-      name: item.name,
+      name,
       createdAt: item.createdAt,
       updatedAt: item.updatedAt,
     });
@@ -231,6 +274,9 @@ function sanitizeDecks(
 
   if (droppedCount > 0) {
     warnings.push(`${droppedCount} مجموعه نامعتبر یا تکراری حذف شد.`);
+  }
+  if (renamedCount > 0) {
+    warnings.push(`نام ${renamedCount} مجموعهٔ تکراری با پسوند شماره‌دار اصلاح شد.`);
   }
 
   return { decks, validDeckIds };
@@ -249,13 +295,15 @@ function sanitizeFlashcards(
   const flashcards: Flashcard[] = [];
   const seenCardIds = new Set<string>();
   const deckCardIds = new Map<string, Set<string>>();
+  const clozeGroups = new Map<string, ClozeGroupFacts>();
   let droppedCount = 0;
 
   for (const item of raw) {
     if (
       !isValidFlashcard(item) ||
       !validDeckIds.has(item.deckId) ||
-      seenCardIds.has(item.id)
+      seenCardIds.has(item.id) ||
+      (item.kind === 'cloze' && !acceptClozeIntoGroup(item, clozeGroups))
     ) {
       droppedCount += 1;
       continue;
@@ -307,6 +355,50 @@ function sanitizeFlashcards(
   return { flashcards, deckCardIds };
 }
 
+export interface ClozeGroupFacts {
+  deckId: string;
+  sourceText: string;
+  indices: Set<number>;
+}
+
+/**
+ * Group-level cloze checks shared by recovery and backup validation:
+ * one deck and one source text per group, and unique indices.
+ * Returns an error message, or null when the card fits (and records it).
+ */
+export function checkClozeGroupMembership(
+  card: Pick<ClozeFlashcard, 'deckId' | 'clozeGroupId' | 'clozeSourceText' | 'clozeIndex'>,
+  groups: Map<string, ClozeGroupFacts>,
+): string | null {
+  const group = groups.get(card.clozeGroupId);
+  if (!group) {
+    groups.set(card.clozeGroupId, {
+      deckId: card.deckId,
+      sourceText: card.clozeSourceText,
+      indices: new Set<number>([card.clozeIndex]),
+    });
+    return null;
+  }
+  if (group.deckId !== card.deckId) {
+    return 'کارت‌های یک گروه جای خالی در مجموعه‌های متفاوت هستند.';
+  }
+  if (group.sourceText !== card.clozeSourceText) {
+    return 'کارت‌های یک گروه جای خالی متن منبع متفاوت دارند.';
+  }
+  if (group.indices.has(card.clozeIndex)) {
+    return 'شمارهٔ جای خالی در گروه تکراری است.';
+  }
+  group.indices.add(card.clozeIndex);
+  return null;
+}
+
+function acceptClozeIntoGroup(
+  card: ClozeFlashcard,
+  groups: Map<string, ClozeGroupFacts>,
+): boolean {
+  return checkClozeGroupMembership(card, groups) === null;
+}
+
 function sanitizeActiveSession(
   raw: unknown,
   validDeckIds: ReadonlySet<string>,
@@ -343,8 +435,8 @@ function sanitizeActiveSession(
     !isNonNegativeInteger(currentIndex) ||
     !isStudyCardPhase(phase) ||
     !isStudySessionStatus(status) ||
-    !isFiniteNumber(startedAt) ||
-    !(finishedAt === null || isFiniteNumber(finishedAt)) ||
+    !isValidTimestamp(startedAt) ||
+    !(finishedAt === null || isValidTimestamp(finishedAt)) ||
     !isValidStudySessionStats(stats)
   ) {
     warnings.push('جلسه مطالعه نیمه‌تمام نامعتبر بود و پاک شد.');

@@ -10,6 +10,7 @@ export type {
 } from './localStorage.ts';
 export {
   DEFAULT_APP_STATE,
+  MAX_DATE_MS,
   createDefaultAppState,
   createDefaultSettings,
   isLeitnerBox,
@@ -18,6 +19,14 @@ export {
   isValidClozeFlashcard,
   isValidDeck,
   isValidFlashcard,
+  isValidTimestamp,
   sanitizeAppState,
 } from './validators.ts';
 export type { SanitizeResult } from './validators.ts';
+export {
+  createBackupFileName,
+  createExportPayload,
+  parseBackupJson,
+  serializeExportPayload,
+  validateExportPayload,
+} from './backup.ts';

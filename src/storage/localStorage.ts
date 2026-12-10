@@ -1,6 +1,7 @@
 import type { PersistedAppState } from '../types/index.ts';
 import {
   createDefaultAppState,
+  getUnsupportedSchemaVersion,
   sanitizeAppState,
 } from './validators.ts';
 
@@ -17,6 +18,11 @@ export interface LoadAppStateResult {
   recoveredFromCorruption: boolean;
   warnings: string[];
   storageError: string | null;
+  /**
+   * True when stored data must not be overwritten (e.g. it was written by an
+   * unsupported schema version). Callers must skip saveAppState while set.
+   */
+  persistenceBlocked: boolean;
 }
 
 export type SaveAppStateResult =
@@ -54,6 +60,7 @@ export function loadAppState(storage?: StorageLike | null): LoadAppStateResult {
       recoveredFromCorruption: false,
       warnings: [],
       storageError: 'دسترسی به حافظه محلی (LocalStorage) در دسترس نیست.',
+      persistenceBlocked: false,
     };
   }
 
@@ -66,6 +73,8 @@ export function loadAppState(storage?: StorageLike | null): LoadAppStateResult {
       recoveredFromCorruption: false,
       warnings: [],
       storageError: `خطا در خواندن از حافظه محلی: ${getErrorMessage(error)}`,
+      // Data we could not read must not be overwritten by an empty state.
+      persistenceBlocked: true,
     };
   }
 
@@ -75,6 +84,7 @@ export function loadAppState(storage?: StorageLike | null): LoadAppStateResult {
       recoveredFromCorruption: false,
       warnings: [],
       storageError: null,
+      persistenceBlocked: false,
     };
   }
 
@@ -87,6 +97,18 @@ export function loadAppState(storage?: StorageLike | null): LoadAppStateResult {
       recoveredFromCorruption: true,
       warnings: ['داده ذخیره‌شده JSON معتبر نبود و به وضعیت پیش‌فرض بازیابی شد.'],
       storageError: null,
+      persistenceBlocked: false,
+    };
+  }
+
+  const unsupportedVersion = getUnsupportedSchemaVersion(parsed);
+  if (unsupportedVersion !== null) {
+    return {
+      state: createDefaultAppState(),
+      recoveredFromCorruption: false,
+      warnings: [],
+      storageError: `دادهٔ ذخیره‌شده مربوط به نسخهٔ پشتیبانی‌نشدهٔ ${unsupportedVersion} است. برای جلوگیری از از دست رفتن آن، ذخیره‌سازی خودکار در این نشست غیرفعال است و تغییرات فقط تا بستن صفحه نگه داشته می‌شوند.`,
+      persistenceBlocked: true,
     };
   }
 
@@ -96,6 +118,7 @@ export function loadAppState(storage?: StorageLike | null): LoadAppStateResult {
     recoveredFromCorruption: sanitized.recoveredFromCorruption,
     warnings: sanitized.warnings,
     storageError: null,
+    persistenceBlocked: false,
   };
 }
 

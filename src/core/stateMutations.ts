@@ -24,7 +24,7 @@ export type FlashcardMutationResult =
   | { ok: true; state: PersistedAppState; card: Flashcard }
   | { ok: false; error: string };
 
-function normalizeDeckName(name: string): string {
+export function normalizeDeckName(name: string): string {
   return name.trim().toLowerCase();
 }
 

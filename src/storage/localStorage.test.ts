@@ -274,6 +274,98 @@ describe('localStorage persistence & corruption recovery', () => {
     });
   });
 
+  it('does not overwrite data written by an unsupported schema version', () => {
+    const storage = new MemoryStorage();
+    const future = JSON.stringify({ ...makeValidState(), schemaVersion: 2 });
+    storage.setItem(APP_STORAGE_KEY, future);
+
+    const result = loadAppState(storage);
+    assert.deepEqual(result.state, createDefaultAppState());
+    assert.equal(result.persistenceBlocked, true);
+    assert.ok(result.storageError !== null);
+    assert.equal(storage.getItem(APP_STORAGE_KEY), future);
+  });
+
+  it('blocks persistence when the stored data cannot be read', () => {
+    const storage: StorageLike = {
+      getItem() {
+        throw new Error('SecurityError');
+      },
+      setItem() {},
+      removeItem() {},
+    };
+    assert.equal(loadAppState(storage).persistenceBlocked, true);
+    assert.equal(loadAppState(new MemoryStorage()).persistenceBlocked, false);
+  });
+
+  it('drops items with timestamps outside the Date range before formatting', () => {
+    const valid = makeValidState();
+    const [basic, cloze] = valid.flashcards;
+    assert.ok(basic && cloze);
+    const sanitized = sanitizeAppState({
+      ...valid,
+      activeSession: null,
+      decks: [
+        ...valid.decks,
+        { id: 'd-bad', name: 'Bad', createdAt: 1e20, updatedAt: NOW },
+      ],
+      flashcards: [
+        { ...basic, nextReviewAt: 9e15 },
+        { ...basic, id: 'neg', nextReviewAt: -5 },
+        cloze,
+      ],
+    });
+    assert.equal(sanitized.recoveredFromCorruption, true);
+    assert.deepEqual(
+      sanitized.state.decks.map((d) => d.id),
+      ['deck-1'],
+    );
+    assert.deepEqual(
+      sanitized.state.flashcards.map((c) => c.id),
+      ['card-2'],
+    );
+  });
+
+  it('drops cloze cards with inconsistent metadata and keeps healthy ones', () => {
+    const valid = makeValidState();
+    const [basic, cloze] = valid.flashcards;
+    assert.ok(basic && cloze && cloze.kind === 'cloze');
+    const sanitized = sanitizeAppState({
+      ...valid,
+      activeSession: null,
+      flashcards: [
+        basic,
+        cloze,
+        { ...cloze, id: 'dup-index' },
+        { ...cloze, id: 'bad-text', clozeGroupId: 'g2', clozeText: 'real' },
+        { ...cloze, id: 'bad-src', clozeGroupId: 'g3', clozeSourceText: '[[x' },
+      ],
+    });
+    assert.deepEqual(
+      sanitized.state.flashcards.map((c) => c.id),
+      ['card-1', 'card-2'],
+    );
+    assert.equal(sanitized.recoveredFromCorruption, true);
+  });
+
+  it('renames normalized duplicate deck names instead of losing their cards', () => {
+    const sanitized = sanitizeAppState({
+      schemaVersion: 1,
+      decks: [
+        { id: 'd1', name: 'React', createdAt: NOW, updatedAt: NOW },
+        { id: 'd2', name: ' react ', createdAt: NOW, updatedAt: NOW },
+      ],
+      flashcards: [],
+      activeSession: null,
+      settings: { intervalUnit: 'days', timedModeSeconds: 15 },
+    });
+    assert.deepEqual(
+      sanitized.state.decks.map((d) => d.name),
+      ['React', 'react (2)'],
+    );
+    assert.equal(sanitized.recoveredFromCorruption, true);
+  });
+
   it('round-trips a full valid state cleanly (basic + cloze + activeSession + settings)', () => {
     const storage = new MemoryStorage();
     const original = makeValidState();

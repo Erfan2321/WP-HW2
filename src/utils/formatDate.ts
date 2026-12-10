@@ -7,8 +7,9 @@ const PERSIAN_DATE_TIME_FORMATTER = new Intl.DateTimeFormat('fa-IR', {
 });
 
 export function formatReviewDateTime(timestamp: number): string {
-  if (!Number.isFinite(timestamp)) {
+  const date = new Date(timestamp);
+  if (Number.isNaN(date.getTime())) {
     return 'نامشخص';
   }
-  return PERSIAN_DATE_TIME_FORMATTER.format(new Date(timestamp));
+  return PERSIAN_DATE_TIME_FORMATTER.format(date);
 }

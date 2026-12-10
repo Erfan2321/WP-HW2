@@ -80,6 +80,7 @@ interface InitialLoad {
   state: PersistedAppState;
   notice: AppNotice | null;
   recovered: boolean;
+  persistenceBlocked: boolean;
 }
 
 function getInitialLoad(): InitialLoad {
@@ -99,6 +100,7 @@ function getInitialLoad(): InitialLoad {
     state: loaded.state,
     notice,
     recovered: loaded.recoveredFromCorruption,
+    persistenceBlocked: loaded.persistenceBlocked,
   };
 }
 
@@ -117,9 +119,10 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
 
   const stateRef = useRef<PersistedAppState>(state);
   stateRef.current = state;
+  const persistenceBlockedRef = useRef(initialRef.current.persistenceBlocked);
 
   useEffect(() => {
-    if (initialRef.current?.recovered) {
+    if (initialRef.current?.recovered && !persistenceBlockedRef.current) {
       const saveResult = saveAppState(stateRef.current);
       if (!saveResult.ok) {
         setNotice({ type: 'error', message: saveResult.error });
@@ -130,6 +133,10 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
   const commitState = useCallback((nextState: PersistedAppState) => {
     stateRef.current = nextState;
     setState(nextState);
+    if (persistenceBlockedRef.current) {
+      // Stored data could not be read safely; keep changes in memory only.
+      return;
+    }
     const saveResult = saveAppState(nextState);
     if (!saveResult.ok) {
       setNotice({ type: 'error', message: saveResult.error });
