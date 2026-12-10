@@ -198,7 +198,13 @@ export function DecksPage() {
                     to={`/study/${deck.id}`}
                     className="btn btn-primary btn-sm"
                   >
-                    شروع مطالعه
+                    {hasActiveSession ? 'ادامه مطالعه' : 'شروع مطالعه'}
+                  </Link>
+                  <Link
+                    to={`/quiz/${deck.id}`}
+                    className="btn btn-secondary btn-sm"
+                  >
+                    آزمون نوشتاری
                   </Link>
                   <Link
                     to={`/decks/${deck.id}`}

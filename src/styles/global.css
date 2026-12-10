@@ -920,6 +920,16 @@ select {
   color: var(--color-warning);
 }
 
+.quiz-answer-correct {
+  color: var(--color-success);
+  font-weight: 600;
+}
+
+.quiz-answer-wrong {
+  color: var(--color-error);
+  font-weight: 600;
+}
+
 /* Mobile Responsive */
 @media (max-width: 640px) {
   .app-header-inner {

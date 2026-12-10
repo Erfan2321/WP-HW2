@@ -283,6 +283,9 @@ export function DeckCardsPage() {
           <Link to="/" className="btn btn-secondary">
             بازگشت به مجموعه‌ها
           </Link>
+          <Link to={`/quiz/${deck.id}`} className="btn btn-secondary">
+            آزمون نوشتاری
+          </Link>
           <Link to={`/study/${deck.id}`} className="btn btn-primary">
             شروع مطالعه
           </Link>

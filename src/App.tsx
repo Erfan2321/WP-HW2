@@ -7,6 +7,7 @@ import { DecksPage } from './pages/DecksPage';
 import { NotFoundPage } from './pages/NotFoundPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { StudyPage } from './pages/StudyPage';
+import { WrittenQuizPage } from './pages/WrittenQuizPage';
 
 export function App() {
   return (
@@ -18,6 +19,7 @@ export function App() {
             <Route path="/decks/:deckId" element={<DeckCardsPage />} />
             <Route path="/study" element={<StudyPage />} />
             <Route path="/study/:deckId" element={<StudyPage />} />
+            <Route path="/quiz/:deckId" element={<WrittenQuizPage />} />
             <Route path="/cards" element={<AllCardsPage />} />
             <Route path="/settings" element={<SettingsPage />} />
             <Route path="*" element={<NotFoundPage />} />

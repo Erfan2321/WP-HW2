@@ -235,6 +235,12 @@ export function StudyPage() {
                       {isDeckActive ? 'ادامه مطالعه' : 'ورود به مطالعه'}
                     </Link>
                     <Link
+                      to={`/quiz/${deck.id}`}
+                      className="btn btn-secondary btn-sm"
+                    >
+                      آزمون نوشتاری
+                    </Link>
+                    <Link
                       to={`/decks/${deck.id}`}
                       className="btn btn-secondary btn-sm"
                     >
@@ -445,6 +451,9 @@ export function StudyPage() {
             </p>
           )}
           <div className="form-actions" style={{ justifyContent: 'center' }}>
+            <Link to={`/quiz/${deck.id}`} className="btn btn-secondary">
+              آزمون نوشتاری تمرینی
+            </Link>
             <Link to={`/decks/${deck.id}`} className="btn btn-secondary">
               مشاهده کارت‌های مجموعه
             </Link>
@@ -493,6 +502,9 @@ export function StudyPage() {
           </div>
         </div>
         <div className="page-actions">
+          <Link to={`/quiz/${deck.id}`} className="btn btn-secondary">
+            آزمون نوشتاری
+          </Link>
           <Link to={`/decks/${deck.id}`} className="btn btn-secondary">
             کارت‌های مجموعه
           </Link>
