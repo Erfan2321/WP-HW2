@@ -178,6 +178,41 @@ select {
   border-radius: var(--radius-md);
   padding: var(--space-4);
   font-size: var(--font-size-sm);
+  overflow-wrap: anywhere;
+}
+
+.success-state {
+  background-color: var(--color-success-soft);
+  border: 1px solid var(--color-success);
+  color: var(--color-success);
+  border-radius: var(--radius-md);
+  padding: var(--space-4);
+  font-size: var(--font-size-sm);
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.backup-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.backup-import-control {
+  display: inline-flex;
+  align-items: center;
+}
+
+.backup-feedback {
+  text-align: right;
+  font-size: var(--font-size-sm);
+  font-weight: 500;
+}
+
+.table-scroll {
+  width: 100%;
+  overflow-x: auto;
 }
 
 /* Dismissible Notice Banner */
@@ -312,7 +347,7 @@ select {
   flex-direction: column;
   gap: var(--space-1);
   flex: 1;
-  min-width: 14rem;
+  min-width: min(14rem, 100%);
 }
 
 .form-label {
@@ -460,7 +495,7 @@ select {
 /* Decks Grid */
 .decks-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(18rem, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(18rem, 100%), 1fr));
   gap: var(--space-4);
 }
 
@@ -541,7 +576,7 @@ select {
 
 .flashcard-content {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(14rem, 100%), 1fr));
   gap: var(--space-4);
 }
 
@@ -562,7 +597,7 @@ select {
 /* Settings */
 .settings-options {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(16rem, 100%), 1fr));
   gap: var(--space-3);
 }
 
@@ -641,12 +676,14 @@ select {
   margin: 0 0 var(--space-2);
   font-size: var(--font-size-lg);
   font-weight: 700;
+  overflow-wrap: anywhere;
 }
 
 .dialog-description {
   margin: 0 0 var(--space-5);
   font-size: var(--font-size-sm);
   color: var(--color-text-muted);
+  overflow-wrap: anywhere;
 }
 
 .dialog-actions {
@@ -654,6 +691,7 @@ select {
   align-items: center;
   justify-content: flex-end;
   gap: var(--space-2);
+  flex-wrap: wrap;
 }
 
 /* Screen-reader only */
@@ -842,7 +880,7 @@ select {
 
 .summary-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(9.5rem, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(9.5rem, 100%), 1fr));
   gap: var(--space-3);
   margin: 0;
 }
