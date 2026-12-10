@@ -21,9 +21,11 @@ import {
   getCurrentSessionCard,
   getDeckStudyAvailability,
   hasInProgressSession,
+  redoStudyAnswerInState,
   revealStudyAnswerInState,
   startStudySessionInState,
   submitStudyAnswerInState,
+  undoStudyAnswerInState,
 } from './studySession.ts';
 
 const NOW = 1_700_000_000_000;
@@ -469,5 +471,165 @@ describe('studySession pure transitions', () => {
       1,
     );
     assert.ok(store.has(APP_STORAGE_KEY));
+  });
+
+  it('supports multi-step Undo/Redo in normal mode with exact timestamp restoration and branching', () => {
+    const base = updateSettingsInState(makeStateWithDeck(), {
+      intervalUnit: 'minutes',
+    });
+    const c1 = makeCard({
+      id: 'c1',
+      deckId: 'd1',
+      box: 2,
+      nextReviewAt: NOW - 5_000,
+      updatedAt: NOW - 8_000,
+    });
+    const c2 = makeCard({
+      id: 'c2',
+      deckId: 'd1',
+      box: 1,
+      nextReviewAt: NOW - 3_000,
+      updatedAt: NOW - 7_000,
+    });
+    const c3 = makeCard({
+      id: 'c3',
+      deckId: 'd1',
+      box: 3,
+      nextReviewAt: NOW - 1_000,
+      updatedAt: NOW - 6_000,
+    });
+    const started = startStudySessionInState(
+      { ...base, flashcards: [c1, c2, c3] },
+      'd1',
+      'normal',
+      's1',
+      NOW,
+    );
+    assert.ok(started.ok);
+
+    // Answer c1 (known -> box 3) and c2 (unknown -> box 1)
+    const r1 = revealStudyAnswerInState(started.state, 's1', 'c1');
+    assert.ok(r1.ok);
+    const a1 = submitStudyAnswerInState(r1.state, {
+      sessionId: 's1',
+      cardId: 'c1',
+      outcome: { kind: 'manual', rating: 'known' },
+      now: NOW + 10_000,
+    });
+    assert.ok(a1.ok);
+
+    const r2 = revealStudyAnswerInState(a1.state, 's1', 'c2');
+    assert.ok(r2.ok);
+    const a2 = submitStudyAnswerInState(r2.state, {
+      sessionId: 's1',
+      cardId: 'c2',
+      outcome: { kind: 'manual', rating: 'unknown' },
+      now: NOW + 20_000,
+    });
+    assert.ok(a2.ok);
+    assert.equal(a2.session.currentIndex, 2);
+
+    // Undo c2 -> restores c2's exact previous box/nextReviewAt/updatedAt and index=1
+    const u2 = undoStudyAnswerInState(a2.state, 's1', a2.undoSnapshot);
+    assert.ok(u2.ok);
+    assert.equal(u2.session.currentIndex, 1);
+    assert.equal(u2.session.phase, 'answer');
+    assert.equal(u2.card.box, c2.box);
+    assert.equal(u2.card.nextReviewAt, c2.nextReviewAt);
+    assert.equal(u2.card.updatedAt, c2.updatedAt);
+    assert.deepEqual(u2.session.stats, a1.session.stats);
+    assert.equal(sanitizeAppState(u2.state).recoveredFromCorruption, false);
+
+    // Undo c1 as well -> back to index=0 with exact original c1
+    const u1 = undoStudyAnswerInState(u2.state, 's1', a1.undoSnapshot);
+    assert.ok(u1.ok);
+    assert.equal(u1.session.currentIndex, 0);
+    assert.equal(u1.card.box, c1.box);
+    assert.equal(u1.card.nextReviewAt, c1.nextReviewAt);
+    assert.equal(u1.card.updatedAt, c1.updatedAt);
+    assert.equal(u1.session.stats.answeredCount, 0);
+
+    // Redo c1 -> restores exact snapshot timestamps (does NOT recompute with Date.now)
+    const redo1 = redoStudyAnswerInState(u1.state, 's1', a1.undoSnapshot);
+    assert.ok(redo1.ok);
+    assert.equal(redo1.session.currentIndex, 1);
+    assert.equal(redo1.session.phase, 'question');
+    assert.equal(redo1.card.box, 3);
+    assert.equal(redo1.card.nextReviewAt, a1.card.nextReviewAt);
+    assert.equal(redo1.card.updatedAt, a1.card.updatedAt);
+    assert.deepEqual(redo1.session.stats, a1.session.stats);
+    assert.equal(sanitizeAppState(redo1.state).recoveredFromCorruption, false);
+
+    // Branching after Undo: re-answer c2 with 'known' instead of previous 'unknown'
+    const r2Again = revealStudyAnswerInState(redo1.state, 's1', 'c2');
+    assert.ok(r2Again.ok);
+    const a2Branch = submitStudyAnswerInState(r2Again.state, {
+      sessionId: 's1',
+      cardId: 'c2',
+      outcome: { kind: 'manual', rating: 'known' },
+      now: NOW + 35_000,
+    });
+    assert.ok(a2Branch.ok);
+    assert.equal(a2Branch.card.box, 2);
+    assert.equal(a2Branch.session.stats.correctCount, 2);
+    assert.equal(a2Branch.session.stats.wrongCount, 0);
+
+    // Old redo snapshot from before the branch is rejected as stale
+    assert.equal(
+      redoStudyAnswerInState(a2Branch.state, 's1', a2.undoSnapshot).ok,
+      false,
+    );
+  });
+
+  it('forbids Undo and Redo in timed mode and on completed/ended-early sessions', () => {
+    const base = makeStateWithDeck();
+    const state: PersistedAppState = {
+      ...base,
+      flashcards: [
+        makeCard({ id: 'c1', deckId: 'd1', nextReviewAt: NOW - 2_000 }),
+        makeCard({ id: 'c2', deckId: 'd1', nextReviewAt: NOW - 1_000 }),
+      ],
+    };
+
+    const timed = startStudySessionInState(state, 'd1', 'timed', 's-timed', NOW);
+    assert.ok(timed.ok);
+    const r1 = revealStudyAnswerInState(timed.state, 's-timed', 'c1');
+    assert.ok(r1.ok);
+    const a1 = submitStudyAnswerInState(r1.state, {
+      sessionId: 's-timed',
+      cardId: 'c1',
+      outcome: { kind: 'manual', rating: 'known' },
+      now: NOW + 3_000,
+      deadlineMs: NOW + 15_000,
+    });
+    assert.ok(a1.ok);
+
+    assert.equal(
+      undoStudyAnswerInState(a1.state, 's-timed', a1.undoSnapshot).ok,
+      false,
+    );
+    assert.equal(
+      redoStudyAnswerInState(a1.state, 's-timed', a1.undoSnapshot).ok,
+      false,
+    );
+
+    // Normal session ended early also rejects undo
+    const normal = startStudySessionInState(state, 'd1', 'normal', 's-norm', NOW);
+    assert.ok(normal.ok);
+    const rn = revealStudyAnswerInState(normal.state, 's-norm', 'c1');
+    assert.ok(rn.ok);
+    const an = submitStudyAnswerInState(rn.state, {
+      sessionId: 's-norm',
+      cardId: 'c1',
+      outcome: { kind: 'manual', rating: 'known' },
+      now: NOW + 2_000,
+    });
+    assert.ok(an.ok);
+    const ended = endStudySessionEarlyInState(an.state, 's-norm', NOW + 4_000);
+    assert.ok(ended.ok);
+    assert.equal(
+      undoStudyAnswerInState(ended.state, 's-norm', an.undoSnapshot).ok,
+      false,
+    );
   });
 });

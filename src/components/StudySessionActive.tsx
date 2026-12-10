@@ -24,6 +24,8 @@ export interface StudySessionActiveProps {
 type PendingRetryAction =
   | { kind: 'reveal' }
   | { kind: 'answer'; outcome: StudyAnswerOutcome; deadlineMs?: number }
+  | { kind: 'undo' }
+  | { kind: 'redo' }
   | { kind: 'end-early' };
 
 interface StudyActionError {
@@ -48,6 +50,10 @@ export function StudySessionActive({
     revealStudyAnswer,
     submitStudyAnswer,
     endStudySessionEarly,
+    canUndoStudy,
+    canRedoStudy,
+    undoStudyAnswer,
+    redoStudyAnswer,
     getOrCreateCardDeadline,
     getCardDeadline,
     pruneCardDeadlines,
@@ -80,6 +86,12 @@ export function StudySessionActive({
     timerState.cycleKey === cycleKey
       ? timerState.snapshot
       : INITIAL_TIMER_SNAPSHOT;
+
+  // Unlock interaction whenever the active card cycle or answered count changes
+  // (critical when returning to a previously answered card via Undo).
+  useEffect(() => {
+    lockedCycleRef.current = null;
+  }, [cycleKey, session.stats.answeredCount]);
 
   // Move keyboard focus smoothly on card advance or answer reveal.
   useEffect(() => {
@@ -257,6 +269,42 @@ export function StudySessionActive({
     }
   };
 
+  const handleUndo = () => {
+    if (isTimed || !canUndoStudy) {
+      return;
+    }
+    lockedCycleRef.current = null;
+    const result = undoStudyAnswer(session.id);
+    if (!result.ok) {
+      setActionError({
+        cycleKey,
+        message: result.error,
+        retry: { kind: 'undo' },
+      });
+      return;
+    }
+    setActionError(null);
+    setLiveAnnouncement('پاسخ قبلی بازگردانی شد.');
+  };
+
+  const handleRedo = () => {
+    if (isTimed || !canRedoStudy) {
+      return;
+    }
+    lockedCycleRef.current = null;
+    const result = redoStudyAnswer(session.id);
+    if (!result.ok) {
+      setActionError({
+        cycleKey,
+        message: result.error,
+        retry: { kind: 'redo' },
+      });
+      return;
+    }
+    setActionError(null);
+    setLiveAnnouncement('پاسخ بازگردانی‌شده دوباره اعمال شد.');
+  };
+
   const handleEndEarlyConfirm = () => {
     setConfirmEndOpen(false);
     const result = endStudySessionEarly(session.id);
@@ -279,6 +327,26 @@ export function StudySessionActive({
 
     if (retry.kind === 'reveal') {
       const result = revealStudyAnswer(session.id, card.id);
+      if (!result.ok) {
+        setActionError({ cycleKey, message: result.error, retry });
+        return;
+      }
+      setActionError(null);
+      return;
+    }
+
+    if (retry.kind === 'undo') {
+      const result = undoStudyAnswer(session.id);
+      if (!result.ok) {
+        setActionError({ cycleKey, message: result.error, retry });
+        return;
+      }
+      setActionError(null);
+      return;
+    }
+
+    if (retry.kind === 'redo') {
+      const result = redoStudyAnswer(session.id);
       if (!result.ok) {
         setActionError({ cycleKey, message: result.error, retry });
         return;
@@ -353,13 +421,35 @@ export function StudySessionActive({
               </span>
             </div>
           </div>
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm"
-            onClick={() => setConfirmEndOpen(true)}
-          >
-            پایان زودهنگام
-          </button>
+          <div className="form-actions">
+            {!isTimed && (
+              <>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={!canUndoStudy || actionsDisabled}
+                  onClick={handleUndo}
+                >
+                  بازگشت (Undo)
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={!canRedoStudy || actionsDisabled}
+                  onClick={handleRedo}
+                >
+                  انجام مجدد (Redo)
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => setConfirmEndOpen(true)}
+            >
+              پایان زودهنگام
+            </button>
+          </div>
         </div>
 
         <div

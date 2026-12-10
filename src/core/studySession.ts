@@ -65,6 +65,10 @@ export type EndStudySessionResult =
   | { ok: true; state: PersistedAppState; session: StudySession }
   | { ok: false; error: string };
 
+export type UndoRedoStudyResult =
+  | { ok: true; state: PersistedAppState; session: StudySession; card: Flashcard }
+  | { ok: false; error: string };
+
 export function hasInProgressSession(
   state: Pick<PersistedAppState, 'activeSession'>,
 ): boolean {
@@ -383,6 +387,180 @@ export function endStudySessionEarlyInState(
     session: nextSession,
     state: {
       ...state,
+      activeSession: nextSession,
+    },
+  };
+}
+
+function matchesCardSnapshot(
+  card: Flashcard,
+  snapshot: StudyCardSnapshot,
+): boolean {
+  return (
+    card.id === snapshot.id &&
+    card.box === snapshot.box &&
+    card.nextReviewAt === snapshot.nextReviewAt &&
+    card.updatedAt === snapshot.updatedAt
+  );
+}
+
+/**
+ * Reverts the most recently answered card in a normal (untimed) study session
+ * back to its exact prior box, nextReviewAt, updatedAt, index, and stats.
+ */
+export function undoStudyAnswerInState(
+  state: PersistedAppState,
+  expectedSessionId: string,
+  snapshot: StudyUndoSnapshot,
+): UndoRedoStudyResult {
+  const session = state.activeSession;
+  if (!session || session.id !== expectedSessionId) {
+    return { ok: false, error: 'جلسهٔ مطالعه معتبر پیدا نشد.' };
+  }
+  if (session.mode !== 'normal') {
+    return {
+      ok: false,
+      error: 'امکان بازگشت (Undo) در حالت مطالعهٔ زمان‌دار مجاز نیست.',
+    };
+  }
+  if (session.status !== 'in-progress') {
+    return {
+      ok: false,
+      error: 'پس از پایان جلسه امکان بازگشت وجود ندارد.',
+    };
+  }
+  if (
+    session.currentIndex !== snapshot.nextIndex ||
+    session.cardIds[snapshot.previousIndex] !== snapshot.previousCard.id
+  ) {
+    return {
+      ok: false,
+      error: 'وضعیت فعلی جلسه با سابقهٔ بازگشت هم‌خوانی ندارد.',
+    };
+  }
+
+  const cardIdx = state.flashcards.findIndex(
+    (item) =>
+      item.id === snapshot.previousCard.id && item.deckId === session.deckId,
+  );
+  const currentCard = cardIdx >= 0 ? state.flashcards[cardIdx] : undefined;
+  if (!currentCard || !matchesCardSnapshot(currentCard, snapshot.nextCard)) {
+    return {
+      ok: false,
+      error: 'کارت هدف تغییر کرده یا دیگر متعلق به این وضعیت نیست.',
+    };
+  }
+
+  const restoredCard: Flashcard = {
+    ...currentCard,
+    box: snapshot.previousCard.box,
+    nextReviewAt: snapshot.previousCard.nextReviewAt,
+    updatedAt: snapshot.previousCard.updatedAt,
+  };
+
+  const nextFlashcards = state.flashcards.slice();
+  nextFlashcards[cardIdx] = restoredCard;
+
+  const nextSession: StudySession = {
+    ...session,
+    currentIndex: snapshot.previousIndex,
+    phase: 'answer',
+    status: 'in-progress',
+    finishedAt: null,
+    stats: { ...snapshot.previousStats },
+  };
+
+  return {
+    ok: true,
+    session: nextSession,
+    card: restoredCard,
+    state: {
+      ...state,
+      flashcards: nextFlashcards,
+      activeSession: nextSession,
+    },
+  };
+}
+
+/**
+ * Re-applies a previously undone answer in a normal study session using the
+ * exact timestamps and stats captured in the original snapshot (never Date.now()).
+ */
+export function redoStudyAnswerInState(
+  state: PersistedAppState,
+  expectedSessionId: string,
+  snapshot: StudyUndoSnapshot,
+): UndoRedoStudyResult {
+  const session = state.activeSession;
+  if (!session || session.id !== expectedSessionId) {
+    return { ok: false, error: 'جلسهٔ مطالعه معتبر پیدا نشد.' };
+  }
+  if (session.mode !== 'normal') {
+    return {
+      ok: false,
+      error: 'امکان انجام مجدد (Redo) در حالت مطالعهٔ زمان‌دار مجاز نیست.',
+    };
+  }
+  if (session.status !== 'in-progress') {
+    return {
+      ok: false,
+      error: 'پس از پایان جلسه امکان انجام مجدد وجود ندارد.',
+    };
+  }
+  if (
+    session.currentIndex !== snapshot.previousIndex ||
+    session.cardIds[snapshot.previousIndex] !== snapshot.nextCard.id
+  ) {
+    return {
+      ok: false,
+      error: 'وضعیت فعلی جلسه با سابقهٔ انجام مجدد هم‌خوانی ندارد.',
+    };
+  }
+
+  const cardIdx = state.flashcards.findIndex(
+    (item) =>
+      item.id === snapshot.nextCard.id && item.deckId === session.deckId,
+  );
+  const currentCard = cardIdx >= 0 ? state.flashcards[cardIdx] : undefined;
+  if (
+    !currentCard ||
+    !matchesCardSnapshot(currentCard, snapshot.previousCard)
+  ) {
+    return {
+      ok: false,
+      error: 'کارت هدف تغییر کرده یا دیگر متعلق به این وضعیت نیست.',
+    };
+  }
+
+  const reappliedCard: Flashcard = {
+    ...currentCard,
+    box: snapshot.nextCard.box,
+    nextReviewAt: snapshot.nextCard.nextReviewAt,
+    updatedAt: snapshot.nextCard.updatedAt,
+  };
+
+  const nextFlashcards = state.flashcards.slice();
+  nextFlashcards[cardIdx] = reappliedCard;
+
+  const isCompleted = snapshot.nextIndex >= session.cardIds.length;
+  const nextSession: StudySession = {
+    ...session,
+    currentIndex: snapshot.nextIndex,
+    phase: 'question',
+    status: isCompleted ? 'completed' : 'in-progress',
+    finishedAt: isCompleted
+      ? Math.max(snapshot.nextCard.updatedAt, session.startedAt)
+      : null,
+    stats: { ...snapshot.nextStats },
+  };
+
+  return {
+    ok: true,
+    session: nextSession,
+    card: reappliedCard,
+    state: {
+      ...state,
+      flashcards: nextFlashcards,
       activeSession: nextSession,
     },
   };
