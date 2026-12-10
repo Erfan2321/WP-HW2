@@ -204,6 +204,7 @@ function isValidStudySessionStats(value: unknown): value is StudySessionStats {
   return (
     correctCount + wrongCount === answeredCount &&
     answeredCount <= totalCards &&
+    boxChangedCount <= answeredCount &&
     timedOutCount <= wrongCount
   );
 }
@@ -464,10 +465,24 @@ function sanitizeActiveSession(
     cardIds.push(cardId);
   }
 
-  const maxIndex =
-    status === 'in-progress' ? cardIds.length - 1 : cardIds.length;
-  if (currentIndex > maxIndex || stats.totalCards !== cardIds.length) {
-    warnings.push('شاخص یا آمار جلسه مطالعه نیمه‌تمام نامعتبر بود و جلسه پاک شد.');
+  const statusValid =
+    status === 'in-progress'
+      ? currentIndex < cardIds.length && finishedAt === null
+      : status === 'completed'
+        ? currentIndex === cardIds.length &&
+          finishedAt !== null &&
+          finishedAt >= startedAt
+        : currentIndex <= cardIds.length &&
+          finishedAt !== null &&
+          finishedAt >= startedAt;
+
+  const statsConsistent =
+    stats.totalCards === cardIds.length &&
+    stats.answeredCount === currentIndex &&
+    (mode === 'timed' || stats.timedOutCount === 0);
+
+  if (!statusValid || !statsConsistent) {
+    warnings.push('شاخص، وضعیت یا آمار جلسه مطالعه نیمه‌تمام نامعتبر بود و جلسه پاک شد.');
     return null;
   }
 

@@ -255,6 +255,35 @@ describe('localStorage persistence & corruption recovery', () => {
     assert.equal(sanitized.state.flashcards.length, 2);
   });
 
+  it('rejects activeSession violating status, finishedAt, or stats invariants', () => {
+    const valid = makeValidState();
+    const baseSession = valid.activeSession!;
+    const invalidSessions = [
+      // answeredCount does not match currentIndex
+      { ...baseSession, currentIndex: 0 },
+      // in-progress must have finishedAt === null
+      { ...baseSession, finishedAt: NOW },
+      // completed must have currentIndex === cardIds.length and finishedAt >= startedAt
+      { ...baseSession, status: 'completed', currentIndex: 1, finishedAt: NOW },
+      { ...baseSession, status: 'completed', currentIndex: 2, finishedAt: null, stats: { ...baseSession.stats, answeredCount: 2, correctCount: 2 } },
+      { ...baseSession, status: 'completed', currentIndex: 2, finishedAt: baseSession.startedAt - 1, stats: { ...baseSession.stats, answeredCount: 2, correctCount: 2 } },
+      // ended-early requires finishedAt >= startedAt
+      { ...baseSession, status: 'ended-early', finishedAt: null },
+      // boxChangedCount > answeredCount
+      { ...baseSession, stats: { ...baseSession.stats, boxChangedCount: 2 } },
+      // timedOutCount > 0 in normal mode
+      { ...baseSession, mode: 'normal', stats: { ...baseSession.stats, correctCount: 0, wrongCount: 1, timedOutCount: 1 } },
+    ];
+
+    for (const badSession of invalidSessions) {
+      const sanitized = sanitizeAppState({ ...valid, activeSession: badSession });
+      assert.equal(sanitized.recoveredFromCorruption, true);
+      assert.equal(sanitized.state.activeSession, null);
+      assert.equal(sanitized.state.decks.length, 1);
+      assert.equal(sanitized.state.flashcards.length, 2);
+    }
+  });
+
   it('falls back to default settings when settings are corrupted', () => {
     const sanitized = sanitizeAppState({
       schemaVersion: 1,

@@ -20,6 +20,18 @@ import {
   updateFlashcardInState,
   updateSettingsInState,
 } from '../core/stateMutations.ts';
+import {
+  clearTerminalStudySessionInState,
+  endStudySessionEarlyInState,
+  revealStudyAnswerInState,
+  startStudySessionInState,
+  submitStudyAnswerInState,
+  type SubmitStudyAnswerInput,
+} from '../core/studySession.ts';
+import {
+  CardDeadlineStore,
+  getCardCycleKey,
+} from '../core/studyTimer.ts';
 import { loadAppState, saveAppState } from '../storage/index.ts';
 import type {
   AppSettings,
@@ -28,8 +40,18 @@ import type {
   Deck,
   Flashcard,
   PersistedAppState,
+  StudyMode,
   StudySession,
+  StudyUndoSnapshot,
 } from '../types/index.ts';
+
+export interface StudyAnswerCommitValue {
+  session: StudySession;
+  card: Flashcard;
+  boxChanged: boolean;
+  timedOut: boolean;
+  undoSnapshot: StudyUndoSnapshot;
+}
 
 export interface AppNotice {
   type: 'warning' | 'error';
@@ -71,6 +93,25 @@ interface AppStateContextValue {
     sourceText: string,
   ) => ActionResult<ClozeFlashcard[]>;
   deleteClozeGroup: (clozeGroupId: string) => void;
+  startStudySession: (
+    deckId: string,
+    mode: StudyMode,
+  ) => ActionResult<StudySession>;
+  revealStudyAnswer: (
+    sessionId: string,
+    cardId: string,
+  ) => ActionResult<StudySession>;
+  submitStudyAnswer: (
+    input: Omit<SubmitStudyAnswerInput, 'now'> & { now?: number },
+  ) => ActionResult<StudyAnswerCommitValue>;
+  endStudySessionEarly: (sessionId: string) => ActionResult<StudySession>;
+  clearTerminalStudySession: () => void;
+  getOrCreateCardDeadline: (
+    cycleKey: string,
+    durationSeconds?: number,
+  ) => number;
+  getCardDeadline: (cycleKey: string) => number | undefined;
+  pruneCardDeadlines: (activeCycleKey: string | null) => void;
   updateSettings: (patch: Partial<AppSettings>) => void;
   replaceState: (
     updater: (prev: PersistedAppState) => PersistedAppState,
@@ -133,6 +174,10 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
   const stateRef = useRef<PersistedAppState>(state);
   stateRef.current = state;
   const persistenceBlockedRef = useRef(initialRef.current.persistenceBlocked);
+  const deadlineStoreRef = useRef<CardDeadlineStore | null>(null);
+  if (deadlineStoreRef.current === null) {
+    deadlineStoreRef.current = new CardDeadlineStore();
+  }
 
   useEffect(() => {
     if (initialRef.current?.recovered && !persistenceBlockedRef.current) {
@@ -155,6 +200,31 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
       setNotice({ type: 'error', message: saveResult.error });
     }
   }, []);
+
+  /**
+   * Transactional commit for study transitions: persists to LocalStorage BEFORE
+   * advancing stateRef / React state so a save failure never shows new stats or
+   * advances to the next card with stale stored data.
+   */
+  const commitTransactional = useCallback(
+    (nextState: PersistedAppState): { ok: true } | { ok: false; error: string } => {
+      if (persistenceBlockedRef.current) {
+        const message =
+          'ذخیره‌سازی در حافظه محلی غیرفعال است؛ امکان ثبت و ادامهٔ جلسه مطالعه وجود ندارد.';
+        setNotice({ type: 'error', message });
+        return { ok: false, error: message };
+      }
+      const saveResult = saveAppState(nextState);
+      if (!saveResult.ok) {
+        setNotice({ type: 'error', message: saveResult.error });
+        return saveResult;
+      }
+      stateRef.current = nextState;
+      setState(nextState);
+      return { ok: true };
+    },
+    [],
+  );
 
   const dismissNotice = useCallback(() => {
     setNotice(null);
@@ -308,6 +378,127 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
     [commitState],
   );
 
+  const startStudySession = useCallback(
+    (deckId: string, mode: StudyMode): ActionResult<StudySession> => {
+      const result = startStudySessionInState(
+        stateRef.current,
+        deckId,
+        mode,
+        generateId('session'),
+        Date.now(),
+      );
+      if (!result.ok) {
+        return result;
+      }
+      const saved = commitTransactional(result.state);
+      if (!saved.ok) {
+        return saved;
+      }
+      deadlineStoreRef.current?.clearAll();
+      return { ok: true, value: result.session };
+    },
+    [commitTransactional],
+  );
+
+  const revealStudyAnswer = useCallback(
+    (sessionId: string, cardId: string): ActionResult<StudySession> => {
+      const result = revealStudyAnswerInState(
+        stateRef.current,
+        sessionId,
+        cardId,
+      );
+      if (!result.ok) {
+        return result;
+      }
+      const saved = commitTransactional(result.state);
+      if (!saved.ok) {
+        return saved;
+      }
+      return { ok: true, value: result.session };
+    },
+    [commitTransactional],
+  );
+
+  const submitStudyAnswer = useCallback(
+    (
+      input: Omit<SubmitStudyAnswerInput, 'now'> & { now?: number },
+    ): ActionResult<StudyAnswerCommitValue> => {
+      const previousIndex = stateRef.current.activeSession?.currentIndex ?? 0;
+      const result = submitStudyAnswerInState(stateRef.current, {
+        ...input,
+        now: input.now ?? Date.now(),
+      });
+      if (!result.ok) {
+        return result;
+      }
+      const saved = commitTransactional(result.state);
+      if (!saved.ok) {
+        return saved;
+      }
+      deadlineStoreRef.current?.clearCycle(
+        getCardCycleKey(input.sessionId, input.cardId, previousIndex),
+      );
+      return {
+        ok: true,
+        value: {
+          session: result.session,
+          card: result.card,
+          boxChanged: result.boxChanged,
+          timedOut: result.timedOut,
+          undoSnapshot: result.undoSnapshot,
+        },
+      };
+    },
+    [commitTransactional],
+  );
+
+  const endStudySessionEarly = useCallback(
+    (sessionId: string): ActionResult<StudySession> => {
+      const result = endStudySessionEarlyInState(
+        stateRef.current,
+        sessionId,
+        Date.now(),
+      );
+      if (!result.ok) {
+        return result;
+      }
+      const saved = commitTransactional(result.state);
+      if (!saved.ok) {
+        return saved;
+      }
+      deadlineStoreRef.current?.clearAll();
+      return { ok: true, value: result.session };
+    },
+    [commitTransactional],
+  );
+
+  const clearTerminalStudySession = useCallback(() => {
+    const nextState = clearTerminalStudySessionInState(stateRef.current);
+    if (nextState === stateRef.current) {
+      return;
+    }
+    const saved = commitTransactional(nextState);
+    if (saved.ok) {
+      deadlineStoreRef.current?.clearAll();
+    }
+  }, [commitTransactional]);
+
+  const getOrCreateCardDeadline = useCallback(
+    (cycleKey: string, durationSeconds?: number): number => {
+      const store = deadlineStoreRef.current!;
+      return store.getOrCreateDeadline(cycleKey, Date.now(), durationSeconds);
+    },
+    [],
+  );
+
+  const getCardDeadline = useCallback((cycleKey: string): number | undefined => {
+    return deadlineStoreRef.current?.getDeadline(cycleKey);
+  }, []);
+
+  const pruneCardDeadlines = useCallback((activeCycleKey: string | null) => {
+    deadlineStoreRef.current?.pruneExcept(activeCycleKey);
+  }, []);
+
   const updateSettings = useCallback(
     (patch: Partial<AppSettings>) => {
       const nextState = updateSettingsInState(stateRef.current, patch);
@@ -342,6 +533,14 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
       createClozeCards,
       updateClozeGroup,
       deleteClozeGroup,
+      startStudySession,
+      revealStudyAnswer,
+      submitStudyAnswer,
+      endStudySessionEarly,
+      clearTerminalStudySession,
+      getOrCreateCardDeadline,
+      getCardDeadline,
+      pruneCardDeadlines,
       updateSettings,
       replaceState,
     }),
@@ -358,6 +557,14 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
       createClozeCards,
       updateClozeGroup,
       deleteClozeGroup,
+      startStudySession,
+      revealStudyAnswer,
+      submitStudyAnswer,
+      endStudySessionEarly,
+      clearTerminalStudySession,
+      getOrCreateCardDeadline,
+      getCardDeadline,
+      pruneCardDeadlines,
       updateSettings,
       replaceState,
     ],

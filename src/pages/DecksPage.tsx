@@ -120,7 +120,9 @@ export function DecksPage() {
           {decks.map((deck) => {
             const stats = getDeckStats(flashcards, deck.id, now);
             const isEditing = editingDeckId === deck.id;
-            const hasActiveSession = activeSession?.deckId === deck.id;
+            const hasActiveSession =
+              activeSession?.status === 'in-progress' &&
+              activeSession.deckId === deck.id;
 
             return (
               <article key={deck.id} className="deck-card">

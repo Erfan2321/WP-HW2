@@ -278,7 +278,7 @@ function reconcileSessionAfterCardDelete(
       currentIndex: nextTotal,
       phase: 'question',
       status: 'completed',
-      finishedAt: now,
+      finishedAt: Math.max(now, session.startedAt),
       stats: {
         ...session.stats,
         totalCards: nextTotal,
