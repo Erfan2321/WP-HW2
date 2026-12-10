@@ -1,11 +1,13 @@
-import type {
-  AppSettings,
-  BasicFlashcard,
-  ClozeFlashcard,
-  Deck,
-  Flashcard,
-  PersistedAppState,
-  StudySession,
+import {
+  CURRENT_SCHEMA_VERSION,
+  type AppSettings,
+  type BasicFlashcard,
+  type ClozeFlashcard,
+  type Deck,
+  type ExportPayload,
+  type Flashcard,
+  type PersistedAppState,
+  type StudySession,
 } from '../types/index.ts';
 import { reconcileClozeGroup } from './cloze.ts';
 import { createInitialCardSchedule } from './leitner.ts';
@@ -483,5 +485,22 @@ export function updateSettingsInState(
       intervalUnit: nextIntervalUnit,
       timedModeSeconds: nextTimedSeconds,
     },
+  };
+}
+
+/**
+ * Replaces decks and flashcards from a strictly validated backup payload while
+ * preserving user settings and clearing any active session from the old dataset.
+ */
+export function replaceDatasetFromBackupInState(
+  state: PersistedAppState,
+  payload: ExportPayload,
+): PersistedAppState {
+  return {
+    schemaVersion: CURRENT_SCHEMA_VERSION,
+    decks: payload.decks.map((deck) => ({ ...deck })),
+    flashcards: payload.flashcards.map((card) => ({ ...card })),
+    activeSession: null,
+    settings: { ...state.settings },
   };
 }

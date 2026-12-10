@@ -15,6 +15,7 @@ import {
   deleteClozeGroupInState,
   deleteDeckInState,
   deleteFlashcardInState,
+  replaceDatasetFromBackupInState,
   updateClozeGroupInState,
   updateDeckInState,
   updateFlashcardInState,
@@ -38,6 +39,7 @@ import type {
   BasicFlashcard,
   ClozeFlashcard,
   Deck,
+  ExportPayload,
   Flashcard,
   PersistedAppState,
   StudyMode,
@@ -113,6 +115,9 @@ interface AppStateContextValue {
   getCardDeadline: (cycleKey: string) => number | undefined;
   pruneCardDeadlines: (activeCycleKey: string | null) => void;
   updateSettings: (patch: Partial<AppSettings>) => void;
+  importBackupDataset: (
+    payload: ExportPayload,
+  ) => ActionResult<PersistedAppState>;
   replaceState: (
     updater: (prev: PersistedAppState) => PersistedAppState,
   ) => void;
@@ -507,6 +512,22 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
     [commitState],
   );
 
+  const importBackupDataset = useCallback(
+    (payload: ExportPayload): ActionResult<PersistedAppState> => {
+      const nextState = replaceDatasetFromBackupInState(
+        stateRef.current,
+        payload,
+      );
+      const saved = commitTransactional(nextState);
+      if (!saved.ok) {
+        return saved;
+      }
+      deadlineStoreRef.current?.clearAll();
+      return { ok: true, value: nextState };
+    },
+    [commitTransactional],
+  );
+
   const replaceState = useCallback(
     (updater: (prev: PersistedAppState) => PersistedAppState) => {
       const nextState = updater(stateRef.current);
@@ -542,6 +563,7 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
       getCardDeadline,
       pruneCardDeadlines,
       updateSettings,
+      importBackupDataset,
       replaceState,
     }),
     [
@@ -566,6 +588,7 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
       getCardDeadline,
       pruneCardDeadlines,
       updateSettings,
+      importBackupDataset,
       replaceState,
     ],
   );

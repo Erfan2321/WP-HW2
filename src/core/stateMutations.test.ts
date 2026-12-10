@@ -1,6 +1,16 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { createDefaultAppState, sanitizeAppState } from '../storage/index.ts';
+import {
+  APP_STORAGE_KEY,
+  createDefaultAppState,
+  createExportPayload,
+  loadAppState,
+  parseBackupJson,
+  sanitizeAppState,
+  saveAppState,
+  serializeExportPayload,
+  type StorageLike,
+} from '../storage/index.ts';
 import { getDeckStats } from './leitner.ts';
 import {
   createBasicCardInState,
@@ -9,6 +19,7 @@ import {
   deleteClozeGroupInState,
   deleteDeckInState,
   deleteFlashcardInState,
+  replaceDatasetFromBackupInState,
   updateClozeGroupInState,
   updateDeckInState,
   updateFlashcardInState,
@@ -370,5 +381,123 @@ describe('Cloze group mutations', () => {
     const afterDelete = deleteDeckInState(state, 'd1');
     assert.equal(afterDelete.flashcards.length, 0);
     assert.equal(afterDelete.decks.length, 0);
+  });
+});
+
+describe('Backup dataset replacement and transactional write failure', () => {
+  it('replaces decks and flashcards, clears activeSession, and preserves user settings', () => {
+    const d1 = createDeckInState(createDefaultAppState(), 'Old Deck', 'old-d', NOW);
+    assert.ok(d1.ok);
+    const c1 = createBasicCardInState(d1.state, 'old-d', 'Old Q', 'Old A', 'old-c', NOW);
+    assert.ok(c1.ok);
+    const stateBefore = updateSettingsInState(
+      {
+        ...c1.state,
+        activeSession: {
+          id: 's1',
+          deckId: 'old-d',
+          mode: 'normal',
+          cardIds: ['old-c'],
+          currentIndex: 0,
+          phase: 'question',
+          status: 'in-progress',
+          startedAt: NOW,
+          finishedAt: null,
+          stats: {
+            totalCards: 1,
+            answeredCount: 0,
+            correctCount: 0,
+            wrongCount: 0,
+            boxChangedCount: 0,
+            timedOutCount: 0,
+          },
+        },
+      },
+      { intervalUnit: 'minutes' },
+    );
+
+    const backupDeck = createDeckInState(createDefaultAppState(), 'Imported', 'imp-d', NOW);
+    assert.ok(backupDeck.ok);
+    let seq = 0;
+    const backupCloze = createClozeCardsInState(
+      backupDeck.state,
+      'imp-d',
+      'پایتخت ایران [[تهران]] است',
+      'imp-g',
+      () => `imp-c-${++seq}`,
+      NOW,
+    );
+    assert.ok(backupCloze.ok);
+    const exportedJson = serializeExportPayload(
+      createExportPayload(backupCloze.state, NOW + 50),
+    );
+    const parsed = parseBackupJson(exportedJson);
+    assert.equal(parsed.ok, true);
+    if (!parsed.ok) return;
+
+    const replaced = replaceDatasetFromBackupInState(stateBefore, parsed.data);
+    assert.deepEqual(
+      replaced.decks.map((d) => d.id),
+      ['imp-d'],
+    );
+    assert.deepEqual(
+      replaced.flashcards.map((c) => c.id),
+      ['imp-c-1'],
+    );
+    assert.equal(replaced.activeSession, null);
+    assert.deepEqual(replaced.settings, {
+      intervalUnit: 'minutes',
+      timedModeSeconds: 15,
+    });
+    assert.equal(sanitizeAppState(replaced).recoveredFromCorruption, false);
+  });
+
+  it('preserves previous state and raw LocalStorage value when import save throws QuotaExceededError', () => {
+    const store = new Map<string, string>();
+    let failWrites = false;
+    const flakyStorage: StorageLike = {
+      getItem: (k) => store.get(k) ?? null,
+      setItem: (k, v) => {
+        if (failWrites) {
+          const err = new Error('Storage full');
+          err.name = 'QuotaExceededError';
+          throw err;
+        }
+        store.set(k, v);
+      },
+      removeItem: (k) => {
+        store.delete(k);
+      },
+    };
+
+    const d1 = createDeckInState(createDefaultAppState(), 'Existing', 'd1', NOW);
+    assert.ok(d1.ok);
+    let committed = d1.state;
+    assert.equal(saveAppState(committed, flakyStorage).ok, true);
+    const rawBefore = store.get(APP_STORAGE_KEY);
+    assert.ok(rawBefore);
+
+    const payload = createExportPayload(
+      {
+        decks: [{ id: 'd2', name: 'New', createdAt: NOW, updatedAt: NOW }],
+        flashcards: [],
+      },
+      NOW,
+    );
+
+    failWrites = true;
+    const candidate = replaceDatasetFromBackupInState(committed, payload);
+    const saveResult = saveAppState(candidate, flakyStorage);
+    assert.equal(saveResult.ok, false);
+    if (saveResult.ok) {
+      committed = candidate;
+    }
+
+    assert.deepEqual(
+      committed.decks.map((d) => d.id),
+      ['d1'],
+    );
+    assert.equal(store.get(APP_STORAGE_KEY), rawBefore);
+    assert.deepEqual(loadAppState(flakyStorage).state, committed);
   });
 });
