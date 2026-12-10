@@ -404,6 +404,7 @@ function sanitizeActiveSession(
   raw: unknown,
   validDeckIds: ReadonlySet<string>,
   deckCardIds: ReadonlyMap<string, ReadonlySet<string>>,
+  existingCardIds: ReadonlySet<string>,
   warnings: string[],
 ): StudySession | null {
   if (raw === null || raw === undefined) {
@@ -445,18 +446,13 @@ function sanitizeActiveSession(
   }
 
   const allowedCards = deckCardIds.get(deckId);
-  if (!allowedCards) {
-    warnings.push('جلسه مطالعه نیمه‌تمام به مجموعه بدون کارت اشاره داشت و پاک شد.');
-    return null;
-  }
-
   const cardIds: string[] = [];
   const seenSessionCards = new Set<string>();
-  for (const cardId of cardIdsRaw) {
+  for (const [index, cardId] of cardIdsRaw.entries()) {
     if (
       !isNonEmptyString(cardId) ||
-      !allowedCards.has(cardId) ||
-      seenSessionCards.has(cardId)
+      seenSessionCards.has(cardId) ||
+      (!allowedCards?.has(cardId) && (index >= currentIndex || existingCardIds.has(cardId)))
     ) {
       warnings.push('کارت‌های جلسه مطالعه نیمه‌تمام نامعتبر بودند و جلسه پاک شد.');
       return null;
@@ -532,6 +528,7 @@ export function sanitizeAppState(raw: unknown): SanitizeResult {
     raw['activeSession'],
     validDeckIds,
     deckCardIds,
+    new Set(flashcards.map((card) => card.id)),
     warnings,
   );
   const settings = sanitizeSettings(raw['settings'], warnings);

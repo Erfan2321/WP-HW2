@@ -23,11 +23,12 @@ export interface LoadAppStateResult {
    * unsupported schema version). Callers must skip saveAppState while set.
    */
   persistenceBlocked: boolean;
+  storedValue: string | null;
 }
 
 export type SaveAppStateResult =
-  | { ok: true }
-  | { ok: false; error: string };
+  | { ok: true; storedValue: string }
+  | { ok: false; error: string; conflict?: true };
 
 function getBrowserStorage(): StorageLike | null {
   try {
@@ -61,6 +62,7 @@ export function loadAppState(storage?: StorageLike | null): LoadAppStateResult {
       warnings: [],
       storageError: 'دسترسی به حافظه محلی (LocalStorage) در دسترس نیست.',
       persistenceBlocked: false,
+      storedValue: null,
     };
   }
 
@@ -75,6 +77,7 @@ export function loadAppState(storage?: StorageLike | null): LoadAppStateResult {
       storageError: `خطا در خواندن از حافظه محلی: ${getErrorMessage(error)}`,
       // Data we could not read must not be overwritten by an empty state.
       persistenceBlocked: true,
+      storedValue: null,
     };
   }
 
@@ -85,6 +88,7 @@ export function loadAppState(storage?: StorageLike | null): LoadAppStateResult {
       warnings: [],
       storageError: null,
       persistenceBlocked: false,
+      storedValue: rawText,
     };
   }
 
@@ -98,6 +102,7 @@ export function loadAppState(storage?: StorageLike | null): LoadAppStateResult {
       warnings: ['داده ذخیره‌شده JSON معتبر نبود و به وضعیت پیش‌فرض بازیابی شد.'],
       storageError: null,
       persistenceBlocked: false,
+      storedValue: rawText,
     };
   }
 
@@ -107,8 +112,9 @@ export function loadAppState(storage?: StorageLike | null): LoadAppStateResult {
       state: createDefaultAppState(),
       recoveredFromCorruption: false,
       warnings: [],
-      storageError: `دادهٔ ذخیره‌شده مربوط به نسخهٔ پشتیبانی‌نشدهٔ ${unsupportedVersion} است. برای جلوگیری از از دست رفتن آن، ذخیره‌سازی خودکار در این نشست غیرفعال است و تغییرات فقط تا بستن صفحه نگه داشته می‌شوند.`,
+      storageError: `دادهٔ ذخیره‌شده مربوط به نسخهٔ پشتیبانی‌نشدهٔ ${unsupportedVersion} است. برای حفظ داده، امکان ثبت تغییرات در این نسخه وجود ندارد.`,
       persistenceBlocked: true,
+      storedValue: rawText,
     };
   }
 
@@ -119,12 +125,14 @@ export function loadAppState(storage?: StorageLike | null): LoadAppStateResult {
     warnings: sanitized.warnings,
     storageError: null,
     persistenceBlocked: false,
+    storedValue: rawText,
   };
 }
 
 export function saveAppState(
   state: PersistedAppState,
   storage?: StorageLike | null,
+  expectedStoredValue?: string | null,
 ): SaveAppStateResult {
   const targetStorage = storage === undefined ? getBrowserStorage() : storage;
 
@@ -136,9 +144,19 @@ export function saveAppState(
   }
 
   try {
+    if (
+      expectedStoredValue !== undefined &&
+      targetStorage.getItem(APP_STORAGE_KEY) !== expectedStoredValue
+    ) {
+      return {
+        ok: false,
+        conflict: true,
+        error: 'داده‌ها در تب دیگری تغییر کرده‌اند. وضعیت جدید بارگذاری شد؛ اقدام را دوباره انجام دهید.',
+      };
+    }
     const serialized = JSON.stringify(state);
     targetStorage.setItem(APP_STORAGE_KEY, serialized);
-    return { ok: true };
+    return { ok: true, storedValue: serialized };
   } catch (error) {
     if (
       error instanceof Error &&

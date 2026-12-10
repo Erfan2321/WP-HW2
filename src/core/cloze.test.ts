@@ -210,4 +210,40 @@ describe('reconcileClozeGroup (schedule-preserving edits)', () => {
     });
     assert.equal(result.ok, false);
   });
+
+  it('keeps the remaining occurrence when an earlier identical answer is removed', () => {
+    const [first, second] = createGroup('الف [[x]]، ب [[x]]');
+    assert.ok(first && second);
+    const result = reconcileClozeGroup({
+      sourceText: 'ب [[x]]',
+      deckId: 'd1',
+      clozeGroupId: 'g1',
+      existingCards: [{ ...first, box: 4 }, { ...second, box: 2, nextReviewAt: NOW + 100 }],
+      createId: idFactory(),
+      now: NOW + 1,
+    });
+    assert.ok(result.ok);
+    assert.equal(result.value.cards[0]?.id, second.id);
+    assert.equal(result.value.cards[0]?.box, 2);
+    assert.equal(result.value.cards[0]?.nextReviewAt, NOW + 100);
+    assert.deepEqual(result.value.removedIds, [first.id]);
+  });
+
+  it('keeps distinct schedules when labeled blanks with the same answer trade places', () => {
+    const [first, second] = createGroup('الف [[x]]، ب [[x]]');
+    assert.ok(first && second);
+    const result = reconcileClozeGroup({
+      sourceText: 'ب [[x]]، الف [[x]]',
+      deckId: 'd1',
+      clozeGroupId: 'g1',
+      existingCards: [{ ...first, box: 4 }, { ...second, box: 2 }],
+      createId: idFactory(),
+      now: NOW + 1,
+    });
+    assert.ok(result.ok);
+    assert.deepEqual(result.value.cards.map(({ id, box }) => [id, box]), [
+      [second.id, 2],
+      [first.id, 4],
+    ]);
+  });
 });

@@ -260,10 +260,10 @@ function reconcileSessionAfterCardDelete(
     return null;
   }
 
-  // If the deleted card was already answered, stats cannot be decomposed accurately,
-  // so clear the active session safely rather than leaving inconsistent counters.
+  // Answered IDs are session history. Keep their position and recorded stats
+  // while there are still cards to review; deleted cards cannot be reopened.
   if (removedIndex < session.currentIndex) {
-    return null;
+    return session.status === 'in-progress' ? { ...session } : null;
   }
 
   const nextTotal = nextCardIds.length;

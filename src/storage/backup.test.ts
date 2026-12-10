@@ -118,6 +118,14 @@ describe('JSON backup export/import validation', () => {
   it('rejects unknown schema versions', () => {
     expectReject({ ...makePayload(), schemaVersion: 2 }, /نسخه/);
     expectReject({ ...makePayload(), schemaVersion: '1' }, /نسخه/);
+    const invalid = parseBackupJson('{"schemaVersion":{"toString":null}}');
+    assert.equal(invalid.ok, false);
+  });
+
+  it('rejects deck identifiers that would break their dynamic routes', () => {
+    const payload = makePayload();
+    assert.ok(payload.decks[0]);
+    expectReject({ ...payload, decks: [{ ...payload.decks[0], id: 'path/test' }] }, /مسیر/);
   });
 
   it('rejects duplicate deck ids and normalized duplicate names', () => {
@@ -172,6 +180,9 @@ describe('JSON backup export/import validation', () => {
     const p = makePayload();
     const [basic, c1, c2] = p.flashcards;
     assert.ok(basic && c1 && c2 && c1.kind === 'cloze' && c2.kind === 'cloze');
+    expectReject({ ...p, flashcards: [basic, c1] }, /همه/);
+    expectReject({ ...p, flashcards: [basic, { ...c1, answer: 'نادرست' }, c2] }, /پاسخ/);
+    expectReject({ ...p, flashcards: [basic, { ...c1, question: 'بدون ماسک' }, c2] }, /سؤال/);
     // index/text mismatch with source
     expectReject({ ...p, flashcards: [{ ...c1, clozeText: 'پاریس' }] });
     // index out of range

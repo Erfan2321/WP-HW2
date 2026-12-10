@@ -400,13 +400,26 @@ describe('localStorage persistence & corruption recovery', () => {
     const original = makeValidState();
 
     const saveResult = saveAppState(original, storage);
-    assert.deepEqual(saveResult, { ok: true });
+    assert.deepEqual(saveResult, { ok: true, storedValue: JSON.stringify(original) });
 
     const loadResult = loadAppState(storage);
     assert.equal(loadResult.recoveredFromCorruption, false);
     assert.equal(loadResult.warnings.length, 0);
     assert.equal(loadResult.storageError, null);
     assert.deepEqual(loadResult.state, original);
+  });
+
+  it('rejects a stale write without overwriting the current tab’s changes', () => {
+    const storage = new MemoryStorage();
+    const initial = makeValidState();
+    assert.ok(saveAppState(initial, storage).ok);
+    const snapshot = loadAppState(storage);
+    const modified = { ...initial, decks: initial.decks.map((deck) => ({ ...deck, name: 'New name' })) };
+    assert.ok(saveAppState(modified, storage, snapshot.storedValue).ok);
+
+    const staleSave = saveAppState(snapshot.state, storage, snapshot.storedValue);
+    assert.ok(!staleSave.ok && staleSave.conflict);
+    assert.deepEqual(loadAppState(storage).state, modified);
   });
 
   it('handles storage access errors and QuotaExceededError gracefully', () => {

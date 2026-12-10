@@ -145,10 +145,85 @@ export interface ReconcileClozeGroupOutput {
   removedIds: string[];
 }
 
+function uniqueBlankContexts(parsed: ParsedCloze): Map<string, number | null> {
+  const owners = new Map<string, number | null>();
+  for (const blank of parsed.blanks) {
+    const left = parsed.source.slice(parsed.blanks[blank.index - 1]?.end ?? 0, blank.start);
+    const right = parsed.source.slice(blank.end, parsed.blanks[blank.index + 1]?.start);
+    const before = left.match(/[\p{L}\p{M}\p{N}]+(?=[^\p{L}\p{M}\p{N}]*$)/u)?.[0];
+    const after = right.match(/[\p{L}\p{M}\p{N}]+/u)?.[0];
+    for (const [side, word] of [['before', before], ['after', after]]) {
+      if (!word) continue;
+      const key = JSON.stringify([blank.text, side, word]);
+      owners.set(key, owners.has(key) ? null : blank.index);
+    }
+  }
+  return owners;
+}
+
+function matchUnchangedBlanks(
+  previous: ParsedCloze,
+  next: ParsedCloze,
+): Map<number, number> {
+  const matches = new Map<number, number>();
+  const previousContexts = uniqueBlankContexts(previous);
+  const candidates = new Map<number, Set<number>>();
+  const reverseCandidates = new Map<number, Set<number>>();
+  for (const [context, nextIndex] of uniqueBlankContexts(next)) {
+    const oldIndex = previousContexts.get(context);
+    if (nextIndex === null || oldIndex === undefined || oldIndex === null) continue;
+    const oldMatches = candidates.get(nextIndex) ?? new Set<number>();
+    oldMatches.add(oldIndex);
+    candidates.set(nextIndex, oldMatches);
+    const newMatches = reverseCandidates.get(oldIndex) ?? new Set<number>();
+    newMatches.add(nextIndex);
+    reverseCandidates.set(oldIndex, newMatches);
+  }
+  for (const [nextIndex, oldMatches] of candidates) {
+    const [oldIndex] = oldMatches;
+    if (oldMatches.size === 1 && oldIndex !== undefined && reverseCandidates.get(oldIndex)?.size === 1) {
+      matches.set(nextIndex, oldIndex);
+    }
+  }
+
+  const limit = Math.min(previous.source.length, next.source.length);
+  let prefix = 0;
+  while (prefix < limit && previous.source[prefix] === next.source[prefix]) {
+    prefix += 1;
+  }
+  let suffix = 0;
+  while (
+    suffix < limit - prefix &&
+    previous.source[previous.source.length - 1 - suffix] ===
+      next.source[next.source.length - 1 - suffix]
+  ) {
+    suffix += 1;
+  }
+
+  const offset = next.source.length - previous.source.length;
+  const previousByStart = new Map(previous.blanks.map((blank) => [blank.start, blank]));
+  const used = new Set(matches.values());
+  for (const blank of next.blanks) {
+    if (matches.has(blank.index)) continue;
+    const oldStart = blank.end <= prefix
+      ? blank.start
+      : blank.start >= next.source.length - suffix
+        ? blank.start - offset
+        : null;
+    const old = oldStart === null ? undefined : previousByStart.get(oldStart);
+    if (old?.text === blank.text && !used.has(old.index)) {
+      matches.set(blank.index, old.index);
+      used.add(old.index);
+    }
+  }
+  return matches;
+}
+
 /**
  * Builds the card set for a cloze group from raw text, reusing existing cards
- * whose exact clozeText still appears. Duplicate texts consume old cards left
- * to right, each at most once. Matched cards keep id, createdAt, box and
+ * whose exact clozeText still appears. Unchanged source ranges disambiguate
+ * repeated answers before the remaining occurrences are matched left to right.
+ * Matched cards keep id, createdAt, box and
  * nextReviewAt; new or changed blanks start in box 1 and are due immediately.
  */
 export function reconcileClozeGroup(
@@ -162,6 +237,9 @@ export function reconcileClozeGroup(
   const unmatched = [...input.existingCards].sort(
     (a, b) => a.clozeIndex - b.clozeIndex,
   );
+  const previous = unmatched[0] && parseClozeText(unmatched[0].clozeSourceText);
+  const matches = previous?.ok ? matchUnchangedBlanks(previous.value, parsed.value) : new Map<number, number>();
+  const reserved = new Set(matches.values());
   const cards: ClozeFlashcard[] = [];
   const keptIds: string[] = [];
   const createdIds: string[] = [];
@@ -169,7 +247,11 @@ export function reconcileClozeGroup(
   for (const blank of parsed.value.blanks) {
     const question = buildClozeQuestion(parsed.value, blank.index);
     const answer = buildClozeAnswer(blank);
-    const matchAt = unmatched.findIndex((card) => card.clozeText === blank.text);
+    const previousIndex = matches.get(blank.index);
+    const matchAt = unmatched.findIndex((card) =>
+      card.clozeText === blank.text &&
+      (previousIndex === undefined ? !reserved.has(card.clozeIndex) : card.clozeIndex === previousIndex),
+    );
 
     if (matchAt !== -1) {
       const [previous] = unmatched.splice(matchAt, 1);

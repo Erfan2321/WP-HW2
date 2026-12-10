@@ -13,6 +13,11 @@ import {
 } from '../storage/index.ts';
 import { getDeckStats } from './leitner.ts';
 import {
+  revealStudyAnswerInState,
+  startStudySessionInState,
+  submitStudyAnswerInState,
+} from './studySession.ts';
+import {
   createBasicCardInState,
   createClozeCardsInState,
   createDeckInState,
@@ -27,6 +32,31 @@ import {
 } from './stateMutations.ts';
 
 const NOW = 1_700_000_000_000;
+
+it('preserves the active session and its answer history after deleting an answered card', () => {
+  const deck = createDeckInState(createDefaultAppState(), 'Test', 'd1', NOW);
+  assert.ok(deck.ok);
+  const first = createBasicCardInState(deck.state, 'd1', 'Q1', 'A1', 'c1', NOW);
+  assert.ok(first.ok);
+  const second = createBasicCardInState(first.state, 'd1', 'Q2', 'A2', 'c2', NOW + 1);
+  assert.ok(second.ok);
+  const started = startStudySessionInState(second.state, 'd1', 'normal', 's1', NOW + 2);
+  assert.ok(started.ok);
+  const revealed = revealStudyAnswerInState(started.state, 's1', 'c1');
+  assert.ok(revealed.ok);
+  const answered = submitStudyAnswerInState(revealed.state, {
+    sessionId: 's1', cardId: 'c1', outcome: { kind: 'manual', rating: 'known' }, now: NOW + 3,
+  });
+  assert.ok(answered.ok);
+
+  const edited = deleteFlashcardInState(answered.state, 'c1', NOW + 4);
+  assert.deepEqual(edited.flashcards.map((card) => card.id), ['c2']);
+  const restored = sanitizeAppState(edited);
+  assert.equal(restored.recoveredFromCorruption, false);
+  assert.equal(restored.state.activeSession?.currentIndex, 1);
+  assert.equal(restored.state.activeSession?.stats.correctCount, 1);
+  assert.ok(revealStudyAnswerInState(restored.state, 's1', 'c2').ok);
+});
 
 describe('Deck CRUD and cascade delete', () => {
   it('rejects empty and duplicate deck names (case-insensitive for English)', () => {

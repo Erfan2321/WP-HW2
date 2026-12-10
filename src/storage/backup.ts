@@ -7,6 +7,7 @@ import {
   type PersistedAppState,
 } from '../types/index.ts';
 import { normalizeDeckName } from '../core/stateMutations.ts';
+import { buildClozeAnswer, buildClozeQuestion, parseClozeText } from '../core/cloze.ts';
 import {
   checkClozeGroupMembership,
   isRecord,
@@ -73,7 +74,7 @@ export function validateExportPayload(raw: unknown): ImportValidationResult {
   const version = raw['schemaVersion'];
   if (version !== CURRENT_SCHEMA_VERSION) {
     return fail(
-      `نسخهٔ فایل پشتیبان (${String(version)}) پشتیبانی نمی‌شود؛ نسخهٔ قابل قبول ${CURRENT_SCHEMA_VERSION} است.`,
+      `نسخهٔ فایل پشتیبان معتبر یا پشتیبانی‌شده نیست؛ نسخهٔ قابل قبول ${CURRENT_SCHEMA_VERSION} است.`,
     );
   }
 
@@ -99,6 +100,9 @@ export function validateExportPayload(raw: unknown): ImportValidationResult {
     if (!isValidDeck(item)) {
       return fail(`${label}: فیلدهای الزامی یا زمان‌ها نامعتبرند.`);
     }
+    if (!/^[\p{L}\p{N}_-]+$/u.test(item.id)) {
+      return fail(`${label}: شناسه برای مسیر مجموعه معتبر نیست.`);
+    }
     if (deckIds.has(item.id)) {
       return fail(`${label}: شناسهٔ «${item.id}» تکراری است.`);
     }
@@ -114,6 +118,7 @@ export function validateExportPayload(raw: unknown): ImportValidationResult {
   const flashcards: Flashcard[] = [];
   const cardIds = new Set<string>();
   const clozeGroups = new Map<string, ClozeGroupFacts>();
+  const parsedGroups = new Map<string, ReturnType<typeof parseClozeText>>();
   for (const [i, item] of rawCards.entries()) {
     const label = `کارت شمارهٔ ${i + 1}`;
     const kind = isRecord(item) ? item['kind'] : undefined;
@@ -145,9 +150,28 @@ export function validateExportPayload(raw: unknown): ImportValidationResult {
       if (groupError) {
         return fail(`${label}: ${groupError}`);
       }
+      const parsed = parsedGroups.get(card.clozeGroupId) ?? parseClozeText(card.clozeSourceText);
+      parsedGroups.set(card.clozeGroupId, parsed);
+      if (!parsed.ok) {
+        return fail(`${label}: متن منبع جای خالی نامعتبر است.`);
+      }
+      const blank = parsed.value.blanks[card.clozeIndex];
+      if (
+        !blank ||
+        card.answer !== buildClozeAnswer(blank) ||
+        card.question !== buildClozeQuestion(parsed.value, blank.index)
+      ) {
+        return fail(`${label}: سؤال یا پاسخ کارت با متن منبع جای خالی سازگار نیست.`);
+      }
     }
     cardIds.add(card.id);
     flashcards.push(copyFlashcard(card));
+  }
+
+  for (const [groupId, parsed] of parsedGroups) {
+    if (parsed.ok && clozeGroups.get(groupId)?.indices.size !== parsed.value.blanks.length) {
+      return fail(`گروه جای خالی «${groupId}» برای همهٔ جای خالی‌ها کارت ندارد.`);
+    }
   }
 
   return {
